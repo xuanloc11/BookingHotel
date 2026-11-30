@@ -1,12 +1,7 @@
-import { readStoredAccessToken } from "./authApi";
-import { fetchBackendJson } from "./backend";
+import { fetchBackendJson, type BackendFetchOptions } from "./backend";
 
-function getAuthOptions(options: any = {}) {
-  const token = readStoredAccessToken();
-  return {
-    ...options,
-    authToken: token || undefined,
-  };
+function getAuthOptions(options: BackendFetchOptions = {}) {
+  return options;
 }
 
 export async function getExtranetDashboard(period: string = 'all', startDate?: string, endDate?: string) {

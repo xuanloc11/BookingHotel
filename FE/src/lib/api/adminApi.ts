@@ -1,11 +1,7 @@
 import { fetchBackendJson } from "./backend";
-import { readStoredAccessToken } from "./authApi";
 
 function getAuthOptions() {
-  const token = readStoredAccessToken();
-  return {
-    authToken: token || undefined,
-  };
+  return {};
 }
 
 export async function getAdminDashboard(period: string = 'all', startDate?: string, endDate?: string): Promise<any> {

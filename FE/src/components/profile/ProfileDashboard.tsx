@@ -5,9 +5,9 @@ import Image from "next/image";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { UserProfile } from "@/types/user";
-import { BookingSummary } from "@/types/booking";
+import { BookingReview, BookingSummary } from "@/types/booking";
 import { updateCurrentUser } from "@/lib/api/userApi";
-import { cancelBooking } from "@/lib/api/bookingApi";
+import { cancelBooking, createBookingReview } from "@/lib/api/bookingApi";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { useLanguage } from "@/lib/i18n/LanguageContext";
 import toast from "react-hot-toast";
@@ -15,6 +15,70 @@ import toast from "react-hot-toast";
 interface ProfileDashboardProps {
   user: UserProfile;
   bookings?: BookingSummary[];
+}
+
+function ReviewEditor({ bookingId, onCreated }: { bookingId: string; onCreated: (review: BookingReview) => void }) {
+  const { t } = useLanguage();
+  const [rating, setRating] = useState(5);
+  const [content, setContent] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!content.trim()) {
+      setError(t("profile.reviewRequired"));
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      const review = await createBookingReview(bookingId, { rating, content: content.trim() });
+      onCreated(review);
+      toast.success(t("profile.reviewSubmitted"));
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : t("profile.updateError"));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <form className="w-100 border-top pt-4 mt-2" onSubmit={submit}>
+      <h5 className="fw-semibold mb-3">{t("profile.writeReview")}</h5>
+      <div className="row g-3">
+        <div className="col-sm-4 col-md-3">
+          <label className="form-label" htmlFor={`review-rating-${bookingId}`}>{t("profile.reviewRating")}</label>
+          <select
+            className="form-select"
+            id={`review-rating-${bookingId}`}
+            value={rating}
+            onChange={event => setRating(Number(event.target.value))}
+          >
+            {[5, 4, 3, 2, 1].map(value => <option key={value} value={value}>{value}/5</option>)}
+          </select>
+        </div>
+        <div className="col-sm-8 col-md-9">
+          <label className="form-label" htmlFor={`review-content-${bookingId}`}>{t("profile.reviewContent")}</label>
+          <textarea
+            className={`form-control ${error ? "is-invalid" : ""}`}
+            id={`review-content-${bookingId}`}
+            maxLength={2000}
+            onChange={event => setContent(event.target.value)}
+            placeholder={t("profile.reviewPlaceholder")}
+            rows={3}
+            value={content}
+          />
+          {error && <p className="invalid-feedback d-block mb-0">{error}</p>}
+        </div>
+      </div>
+      <div className="d-flex justify-content-end mt-3">
+        <button className="btn btn-main" disabled={submitting} type="submit">
+          {submitting ? "..." : t("profile.submitReview")}
+        </button>
+      </div>
+    </form>
+  );
 }
 
 export default function ProfileDashboard({ user, bookings = [] }: ProfileDashboardProps) {
@@ -75,7 +139,7 @@ export default function ProfileDashboard({ user, bookings = [] }: ProfileDashboa
         email: formData.email,
       });
       setUser(updatedUser); // Update AuthContext state
-      toast.success(t("profile.updateSuccess"));
+      toast.success(updatedUser.pending_email ? `Kiểm tra ${updatedUser.pending_email} để xác nhận thay đổi email.` : t("profile.updateSuccess"));
     } catch (error: any) {
       toast.error(error.message || t("profile.updateError"));
     } finally {
@@ -97,6 +161,10 @@ export default function ProfileDashboard({ user, bookings = [] }: ProfileDashboa
     } finally {
       setLoadingCancel(null);
     }
+  };
+
+  const handleReviewCreated = (bookingId: string, review: BookingReview) => {
+    setLocalBookings(prev => prev.map(booking => booking.booking_id === bookingId ? { ...booking, review } : booking));
   };
 
   return (
@@ -279,6 +347,21 @@ export default function ProfileDashboard({ user, bookings = [] }: ProfileDashboa
                               </Link>
                             </div>
                           </div>
+                          {booking.status === "completed" && (booking.review ? (
+                            <div className="w-100 border-top pt-4 mt-2">
+                              <h5 className="fw-semibold mb-2">{t("profile.writeReview")}</h5>
+                              <p className="mb-2" aria-label={`${booking.review.rating}/5`}>
+                                {"★".repeat(booking.review.rating)}{"☆".repeat(5 - booking.review.rating)}
+                              </p>
+                              <p className="mb-2">{booking.review.content}</p>
+                              {booking.review.reply && <div className="bg-white border tw-rounded-lg tw-p-3">
+                                <strong>{t("profile.reviewReply")}</strong>
+                                <p className="mb-0 mt-1">{booking.review.reply}</p>
+                              </div>}
+                            </div>
+                          ) : (
+                            <ReviewEditor bookingId={booking.booking_id} onCreated={review => handleReviewCreated(booking.booking_id, review)} />
+                          ))}
                         </article>
                       ))}
                     </div>

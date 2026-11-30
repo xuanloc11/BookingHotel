@@ -7,10 +7,33 @@
     "BE"
   ],
   "scripts": {
-    "dev": "concurrently -c \"cyan,magenta\" -n \"FRONTEND,BACKEND\" \"npm run dev -w FE\" \"npm run dev -w BE\"",
-    "install:all": "npm install && cd BE && .venv\\Scripts\\activate && pip install -r requirements.txt"
+    "setup": "node scripts/setup.mjs",
+    "install:all": "npm run setup",
+    "dev": "concurrently -k -c \"cyan,magenta,yellow\" -n \"WEB,API,EMAIL\" \"npm run dev -w FE\" \"npm run dev -w BE\" \"npm run worker\"",
+    "migrate": "node scripts/backend.mjs migrate",
+    "worker": "node scripts/backend.mjs process_notifications --watch",
+    "seed:demo": "node scripts/backend.mjs seed_demo",
+    "check:backend": "node scripts/backend.mjs check",
+    "test:backend": "node scripts/backend.mjs test app --settings=BE.settings_test --noinput",
+    "lint": "npm run lint -w FE",
+    "typecheck": "npm run typecheck -w FE",
+    "build": "npm run build -w FE",
+    "test:e2e": "npm run test:e2e -w FE"
+  },
+  "engines": { "node": ">=22 <27" },
+  "overrides": {
+    "postcss": "8.5.34",
+    "next": { "postcss": "8.5.34" },
+    "postcss-selector-parser": "^7.2.1",
+    "source-map-js": "^1.3.0",
+    "nanoid": "^3.3.20",
+    "dompurify": "^3.5.0",
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "postcss": "8.5.34",
     "concurrently": "^8.2.2"
   }
 }

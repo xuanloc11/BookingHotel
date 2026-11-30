@@ -5,6 +5,10 @@ import type {
   BookingSummary,
   CreateBookingRequest,
   CreateBookingResponse,
+  BookingQuote,
+  CheckoutSelection,
+  RoomHoldResponse,
+  BookingReview,
 } from "@/types/booking";
 
 interface BookingApiOptions {
@@ -75,25 +79,29 @@ export async function cancelBooking(
   );
 }
 
-export interface HoldRoomRequest {
-  hotel_id: number;
-  check_in: string;
-  check_out: string;
-  rooms: number;
-  session_id: string;
-  room_selections?: { room_type_id: number; quantity: number }[];
-}
-
-export interface HoldRoomResponse {
-  hold_id: string;
-  expires_at: string;
+export function createQuote(selection: CheckoutSelection): Promise<BookingQuote> {
+  return fetchBackendJson<BookingQuote>("/quotes/", { method: "POST", body: selection });
 }
 
 export async function holdRoom(
-  payload: HoldRoomRequest
-): Promise<HoldRoomResponse> {
-  return fetchBackendJson<HoldRoomResponse>("/holds/", {
+  payload: { quote_id: string }
+): Promise<RoomHoldResponse> {
+  return fetchBackendJson<RoomHoldResponse>("/holds/", {
     method: "POST",
     body: payload,
   });
+}
+
+export function releaseRoomHold(holdId: string): Promise<void> {
+  return fetchBackendJson<void>(`/holds/${encodeURIComponent(holdId)}/`, { method: "DELETE" });
+}
+
+export function createBookingReview(
+  bookingId: string,
+  payload: { rating: number; content: string },
+): Promise<BookingReview> {
+  return fetchBackendJson<BookingReview>(
+    `/bookings/${encodeURIComponent(bookingId)}/review/`,
+    { method: "POST", body: payload },
+  );
 }

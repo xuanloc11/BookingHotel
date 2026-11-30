@@ -17,6 +17,8 @@ class Profile(models.Model):
 	phone = models.CharField(max_length=30, blank=True, default='')
 	avatar_url = models.URLField(blank=True, default='')
 	role = models.CharField(max_length=20, choices=ROLE_CHOICES, default=ROLE_CUSTOMER)
+	email_verified_at = models.DateTimeField(null=True, blank=True)
+	pending_email = models.EmailField(blank=True, default='')
 
 	def __str__(self) -> str:
 		return self.full_name or self.user.email
@@ -76,9 +78,16 @@ class RoomAvailability(models.Model):
 	price = models.PositiveIntegerField()
 	available_rooms = models.PositiveIntegerField()
 	version = models.IntegerField(default=0)
+	# Null preserves legacy rows whose available_rooms was already decremented.
+	# New overrides specify the gross allocation; reservations are derived once.
+	total_rooms = models.PositiveIntegerField(null=True, blank=True)
+	blocked_rooms = models.PositiveIntegerField(default=0)
 
 	class Meta:
 		unique_together = ('room_type', 'date')
+		constraints = [models.CheckConstraint(
+			condition=models.Q(total_rooms__isnull=True) | models.Q(blocked_rooms__lte=models.F('total_rooms')),
+			name='availability_blocked_within_total')]
 
 	def __str__(self) -> str:
 		return f"{self.room_type.name} - {self.date} - {self.available_rooms} rooms"
@@ -143,10 +152,18 @@ class Booking(models.Model):
 	cancellation_fee = models.BigIntegerField(default=0)
 	is_refundable = models.BooleanField(default=True)
 	is_group_booking = models.BooleanField(default=False)
+	quote = models.OneToOneField('BookingQuote', null=True, blank=True, on_delete=models.SET_NULL, related_name='booking')
+	idempotency_key = models.CharField(max_length=128, null=True, blank=True)
+	request_fingerprint = models.CharField(max_length=64, blank=True, default='')
 	created_at = models.DateTimeField(auto_now_add=True)
 	updated_at = models.DateTimeField(auto_now=True)
 
+	class Meta:
+		constraints = [models.UniqueConstraint(fields=['user', 'idempotency_key'], name='booking_user_idempotency_unique')]
+		indexes = [models.Index(fields=['hotel', 'check_in', 'check_out'], name='booking_hotel_dates_idx')]
+
 	def to_summary(self) -> dict:
+		review = getattr(self, 'review', None)
 		return {
 			'id': self.id,
 			'booking_id': self.booking_id,
@@ -166,6 +183,15 @@ class Booking(models.Model):
 			'cancellation_fee': self.cancellation_fee,
 			'is_refundable': self.is_refundable,
 			'is_group_booking': self.is_group_booking,
+			'price': self.price,
+			'review': {
+				'id': review.id,
+				'rating': review.rating,
+				'content': review.content,
+				'reply': review.reply,
+				'status': review.status,
+				'created_at': review.created_at.isoformat(),
+			} if review else None,
 			'created_at': self.created_at.isoformat(),
 			'rooms': [room.to_dict() for room in self.rooms.all()],
 		}
@@ -285,6 +311,11 @@ class RoomHold(models.Model):
 	expires_at = models.DateTimeField()
 	created_at = models.DateTimeField(auto_now_add=True)
 	is_active = models.BooleanField(default=True)
+	user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.CASCADE, related_name='room_holds')
+	quote = models.OneToOneField('BookingQuote', null=True, blank=True, on_delete=models.CASCADE, related_name='hold')
+
+	class Meta:
+		indexes = [models.Index(fields=['hotel', 'is_active', 'expires_at'], name='hold_active_expiry_idx')]
 
 	def __str__(self):
 		return f"Hold {self.hold_id} - {self.hotel.name}"
@@ -320,3 +351,57 @@ class WithdrawalRequest(models.Model):
 
 	def __str__(self):
 		return f"Withdrawal {self.id} - {self.vendor.email} - {self.amount}"
+
+
+class BookingQuote(models.Model):
+	quote_id = models.CharField(max_length=32, unique=True)
+	user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='booking_quotes')
+	hotel = models.ForeignKey(Hotel, on_delete=models.CASCADE, related_name='quotes')
+	selection = models.JSONField()
+	price = models.JSONField()
+	room_lines = models.JSONField()
+	expires_at = models.DateTimeField()
+	created_at = models.DateTimeField(auto_now_add=True)
+
+
+class RoomHoldLine(models.Model):
+	hold = models.ForeignKey(RoomHold, on_delete=models.CASCADE, related_name='lines')
+	room_type = models.ForeignKey(RoomType, on_delete=models.PROTECT, related_name='hold_lines')
+	quantity = models.PositiveIntegerField()
+
+	class Meta:
+		constraints = [
+			models.UniqueConstraint(fields=['hold', 'room_type'], name='hold_room_type_unique'),
+			models.CheckConstraint(condition=models.Q(quantity__gt=0), name='hold_quantity_positive'),
+		]
+
+
+class BookingStatusHistory(models.Model):
+	booking = models.ForeignKey(Booking, on_delete=models.CASCADE, related_name='status_history')
+	actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+	from_status = models.CharField(max_length=20, blank=True, default='')
+	to_status = models.CharField(max_length=20)
+	reason = models.CharField(max_length=500, blank=True, default='')
+	created_at = models.DateTimeField(auto_now_add=True)
+
+
+class NotificationOutbox(models.Model):
+	event_key = models.CharField(max_length=160, unique=True)
+	recipient = models.EmailField()
+	template = models.CharField(max_length=32)
+	context = models.JSONField()
+	attempts = models.PositiveIntegerField(default=0)
+	available_at = models.DateTimeField()
+	locked_until = models.DateTimeField(null=True, blank=True)
+	sent_at = models.DateTimeField(null=True, blank=True)
+	last_error = models.CharField(max_length=255, blank=True, default='')
+	created_at = models.DateTimeField(auto_now_add=True)
+
+	class Meta:
+		indexes = [models.Index(fields=['sent_at', 'available_at'], name='outbox_pending_idx')]
+
+
+class AuthRateLimit(models.Model):
+	key = models.CharField(max_length=64, unique=True)
+	window_started_at = models.DateTimeField()
+	attempts = models.PositiveIntegerField(default=0)

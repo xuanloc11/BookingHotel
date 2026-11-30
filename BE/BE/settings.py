@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 """
 
 import os
+from django.core.exceptions import ImproperlyConfigured
 from urllib.parse import parse_qs, unquote, urlparse
 from pathlib import Path
 
@@ -52,6 +53,8 @@ def _env_bool(name, default=False):
 
 def _database_from_url(database_url):
     parsed = urlparse(database_url)
+    if parsed.scheme not in {'postgresql', 'postgres'} or not parsed.path.lstrip('/'):
+        raise ImproperlyConfigured('DATABASE_URL must identify a PostgreSQL database.')
     query = parse_qs(parsed.query)
     sslmode = query.get('sslmode', [_env('DB_SSLMODE', 'require')])[0]
 
@@ -72,26 +75,43 @@ def _database_from_url(database_url):
 # See https://docs.djangoproject.com/en/6.0/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = _env('SECRET_KEY', 'django-insecure-y6f^=ox=nibjz&loq3y7)rr8m(ozm%ndx209%4jkp7-yaik$1+')
+APP_ENV = _env('APP_ENV', 'development')
+if APP_ENV not in {'development', 'test', 'staging', 'production'}:
+    raise ImproperlyConfigured('APP_ENV must be development, test, staging, or production.')
+IS_DEPLOYED = APP_ENV in {'staging', 'production'}
+SECRET_KEY = _env('SECRET_KEY', '' if IS_DEPLOYED else 'django-insecure-local-development-only-set-a-stable-key-in-env')
+if IS_DEPLOYED and (len(SECRET_KEY) < 50 or SECRET_KEY.startswith(('django-insecure-', 'replace-me'))):
+    raise ImproperlyConfigured('Set a unique SECRET_KEY of at least 50 characters before deployment.')
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = _env_bool('DEBUG', True)
+DEBUG = _env_bool('DEBUG', not IS_DEPLOYED)
+if IS_DEPLOYED and DEBUG:
+    raise ImproperlyConfigured('DEBUG must be false in staging and production.')
 
 ALLOWED_HOSTS = [
     host.strip()
-    for host in _env('ALLOWED_HOSTS', 'localhost,127.0.0.1,testserver').split(',')
+    for host in _env('ALLOWED_HOSTS', '' if IS_DEPLOYED else 'localhost,127.0.0.1,testserver').split(',')
     if host.strip()
 ]
 
-if 'testserver' not in ALLOWED_HOSTS:
-    ALLOWED_HOSTS.append('testserver')
+if IS_DEPLOYED and (not ALLOWED_HOSTS or '*' in ALLOWED_HOSTS):
+    raise ImproperlyConfigured('Set explicit ALLOWED_HOSTS before deployment.')
 
-CSRF_TRUSTED_ORIGINS = [
-    'http://localhost:3000',
-    'http://127.0.0.1:3000',
-    'https://booking.xloc.id.vn',
-    'http://169.254.83.107:3000',
-]
+CSRF_TRUSTED_ORIGINS = [origin.strip() for origin in _env(
+    'CSRF_TRUSTED_ORIGINS', '' if IS_DEPLOYED else 'http://localhost:3000,http://127.0.0.1:3000'
+).split(',') if origin.strip()]
+CSRF_FAILURE_VIEW = 'app.views.csrf_failure'
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SECURE = IS_DEPLOYED
+SESSION_COOKIE_SAMESITE = 'Lax'
+SESSION_COOKIE_AGE = 60 * 60 * 24
+CSRF_COOKIE_SECURE = IS_DEPLOYED
+SECURE_SSL_REDIRECT = _env_bool('SECURE_SSL_REDIRECT', IS_DEPLOYED)
+SECURE_HSTS_SECONDS = int(_env('SECURE_HSTS_SECONDS', '31536000' if IS_DEPLOYED else '0'))
+SECURE_HSTS_INCLUDE_SUBDOMAINS = _env_bool('SECURE_HSTS_INCLUDE_SUBDOMAINS', False)
+SECURE_HSTS_PRELOAD = _env_bool('SECURE_HSTS_PRELOAD', False)
+if _env_bool('TRUST_PROXY_HEADERS', False):
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 
 # Application definition
@@ -115,7 +135,6 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
-    'app.middleware.FormattersMiddleware',
 ]
 
 ROOT_URLCONF = 'BE.urls'
@@ -143,6 +162,8 @@ WSGI_APPLICATION = 'BE.wsgi.application'
 # https://docs.djangoproject.com/en/6.0/ref/settings/#databases
 
 database_url = _env('DATABASE_URL')
+if IS_DEPLOYED and not database_url:
+    raise ImproperlyConfigured('DATABASE_URL is required before deployment.')
 
 if database_url:
     DATABASES = {
@@ -181,7 +202,7 @@ AUTH_PASSWORD_VALIDATORS = [
 
 LANGUAGE_CODE = 'en-us'
 
-TIME_ZONE = 'UTC'
+TIME_ZONE = 'Asia/Ho_Chi_Minh'
 
 USE_I18N = True
 
@@ -192,12 +213,23 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.0/howto/static-files/
 
 STATIC_URL = 'static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+DATA_UPLOAD_MAX_MEMORY_SIZE = 1024 * 1024
 
 RESEND_API_KEY = _env('RESEND_API_KEY', '')
 RESEND_FROM_EMAIL = _env('RESEND_FROM_EMAIL', 'help@booking.xloc.id.vn')
 FRONTEND_URL = _env('FRONTEND_URL', 'http://localhost:3000')
-
 # Security settings
 SECURE_BROWSER_XSS_FILTER = True
 SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = 'DENY'
+if IS_DEPLOYED and not FRONTEND_URL.startswith('https://'):
+    raise ImproperlyConfigured('FRONTEND_URL must use HTTPS before deployment.')
+EMAIL_DELIVERY_BACKEND = _env('EMAIL_DELIVERY_BACKEND', 'resend' if IS_DEPLOYED else 'console')
+if IS_DEPLOYED and (EMAIL_DELIVERY_BACKEND != 'resend' or not RESEND_API_KEY):
+    raise ImproperlyConfigured('Configure RESEND_API_KEY and EMAIL_DELIVERY_BACKEND=resend before deployment.')
+BOOKING_TAX_RATE = _env('BOOKING_TAX_RATE', '0.10')
+ROOM_HOLD_MINUTES = 10
+# Payouts remain closed until online collection, ledger and reconciliation are implemented.
+VENDOR_PAYOUTS_ENABLED = False

@@ -6,6 +6,8 @@ const SERVER_BACKEND_API_BASE_URL =
   `${process.env.BACKEND_ORIGIN ?? "http://127.0.0.1:8000"}/api`;
 
 export class BackendApiError extends Error {
+  readonly code?: string;
+  readonly fields: Record<string, string>;
   constructor(
     message: string,
     public readonly status: number,
@@ -13,12 +15,31 @@ export class BackendApiError extends Error {
   ) {
     super(message);
     this.name = "BackendApiError";
+    const data = details && typeof details === "object" ? details as Record<string, unknown> : {};
+    this.code = typeof data.code === "string" ? data.code : undefined;
+    this.fields = data.fields && typeof data.fields === "object"
+      ? Object.fromEntries(Object.entries(data.fields).filter((entry): entry is [string, string] => typeof entry[1] === "string")) : {};
   }
 }
 
-interface BackendFetchOptions extends Omit<RequestInit, "body"> {
+export interface BackendFetchOptions extends Omit<RequestInit, "body"> {
   authToken?: string;
   body?: unknown;
+}
+
+let csrfRequest: Promise<string> | undefined;
+
+async function ensureCsrfToken(): Promise<string> {
+  if (!csrfRequest) {
+    csrfRequest = fetch(getBackendUrl("/csrf/"), { credentials: "include", cache: "no-store" })
+      .then(async response => {
+        if (!response.ok) throw new BackendApiError("Không thể khởi tạo phiên bảo mật. Vui lòng thử lại.", response.status);
+        const data: { csrf_token?: string } = await response.json();
+        if (!data.csrf_token) throw new BackendApiError("Không thể khởi tạo phiên bảo mật.", 503);
+        return data.csrf_token;
+      }).finally(() => { csrfRequest = undefined; });
+  }
+  return csrfRequest;
 }
 
 function getBackendUrl(path: string): string {
@@ -78,25 +99,16 @@ export async function fetchBackendJson<T>(
   path: string,
   options: BackendFetchOptions = {},
 ): Promise<T> {
-  const { authToken, body, headers: inputHeaders, ...requestOptions } = options;
+  const { authToken: _legacyToken, body, headers: inputHeaders, ...requestOptions } = options;
   const headers = new Headers(inputHeaders);
 
   headers.set("Accept", "application/json");
-
-  if (authToken) {
-    headers.set("Authorization", `Bearer ${authToken}`);
-  }
 
   let csrfToken = readBrowserCookie("csrftoken");
   const isMutating = requestOptions.method && ["POST", "PUT", "PATCH", "DELETE"].includes(requestOptions.method.toUpperCase());
 
   if (isMutating && !csrfToken && typeof window !== "undefined") {
-    try {
-      await fetch(getBackendUrl("/csrf/"), { credentials: "include", cache: "no-store" });
-      csrfToken = readBrowserCookie("csrftoken");
-    } catch (e) {
-      console.warn("Failed to prefetch CSRF token", e);
-    }
+    csrfToken = await ensureCsrfToken();
   }
 
   if (csrfToken && !headers.has("X-CSRFToken")) {
@@ -115,18 +127,28 @@ export async function fetchBackendJson<T>(
     if (!headers.has("Accept-Language")) headers.set("Accept-Language", language);
   }
 
-  const response = await fetch(getBackendUrl(path), {
+  const sendRequest = () => fetch(getBackendUrl(path), {
     cache: "no-store",
     credentials: "include",
     ...requestOptions,
     body: requestBody,
     headers,
   });
+  let response = await sendRequest();
+  if (response.status === 403 && isMutating && typeof window !== "undefined") {
+    const failure = await response.clone().json().catch(() => null);
+    if (failure?.code === "csrf_failed") {
+      headers.set("X-CSRFToken", await ensureCsrfToken());
+      response = await sendRequest();
+    }
+  }
 
   if (!response.ok) {
     const details = await parseErrorDetails(response);
+    const message = response.status < 500 && details && typeof details === "object" && "detail" in details && typeof details.detail === "string"
+      ? details.detail : "Không thể hoàn tất yêu cầu. Vui lòng thử lại.";
     throw new BackendApiError(
-      `Backend request failed: ${response.status}`,
+      message,
       response.status,
       details,
     );

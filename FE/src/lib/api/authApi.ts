@@ -5,6 +5,7 @@ import type {
   ForgotPasswordResponse,
   LoginRequest,
   RegisterRequest,
+  RegisterResponse,
   ResetPasswordConfirmRequest,
 } from "@/types/auth";
 
@@ -14,16 +15,6 @@ const REFRESH_TOKEN_STORAGE_KEY = "booking.refreshToken";
 
 function isBrowser(): boolean {
   return typeof window !== "undefined";
-}
-
-function setCookie(name: string, value: string, maxAgeSeconds: number): void {
-  if (!isBrowser()) {
-    return;
-  }
-
-  document.cookie = `${name}=${encodeURIComponent(
-    value,
-  )}; path=/; max-age=${maxAgeSeconds}; samesite=lax`;
 }
 
 function clearCookie(name: string): void {
@@ -41,8 +32,8 @@ export async function login(payload: LoginRequest): Promise<AuthResponse> {
   });
 }
 
-export async function register(payload: RegisterRequest): Promise<AuthResponse> {
-  return fetchBackendJson<AuthResponse>("/auth/register/", {
+export async function register(payload: RegisterRequest): Promise<RegisterResponse> {
+  return fetchBackendJson<RegisterResponse>("/auth/register/", {
     method: "POST",
     body: payload,
   });
@@ -77,17 +68,12 @@ export async function logout(accessToken?: string): Promise<void> {
   }
 }
 
-export function persistAuthSession(response: AuthResponse): void {
+export function persistAuthSession(_response: AuthResponse): void {
   if (!isBrowser()) {
     return;
   }
 
-  window.localStorage.setItem(ACCESS_TOKEN_STORAGE_KEY, response.tokens.access);
-  setCookie(AUTH_ACCESS_TOKEN_COOKIE, response.tokens.access, 60 * 60 * 24);
-
-  if (response.tokens.refresh) {
-    window.localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, response.tokens.refresh);
-  }
+  clearAuthSession();
 }
 
 export function readStoredAccessToken(): string | null {
@@ -95,7 +81,7 @@ export function readStoredAccessToken(): string | null {
     return null;
   }
 
-  return window.localStorage.getItem(ACCESS_TOKEN_STORAGE_KEY);
+  return null;
 }
 
 export function clearAuthSession(): void {

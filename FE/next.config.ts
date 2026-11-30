@@ -4,8 +4,12 @@ const backendOrigin = process.env.BACKEND_ORIGIN ?? "http://127.0.0.1:8000";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  distDir: process.env.NEXT_DIST_DIR || ".next",
   poweredByHeader: false,
   trailingSlash: true,
+  // ESLint CLI is a required CI step; it also enforces the legacy suppression
+  // budget, which Next 15's embedded ESLint invocation does not support.
+  eslint: { ignoreDuringBuilds: true },
   images: {
     remotePatterns: [
       {
@@ -14,14 +18,11 @@ const nextConfig: NextConfig = {
       },
     ],
   },
-  eslint: {
-    ignoreDuringBuilds: true,
-  },
   async rewrites() {
     return [
       {
-        source: "/api/backend/:path*",
-        destination: `${backendOrigin}/api/:path*`,
+        source: "/api/backend/:path*/",
+        destination: `${backendOrigin}/api/:path*/`,
       },
     ];
   },
@@ -40,7 +41,7 @@ const nextConfig: NextConfig = {
           },
           {
             key: "Strict-Transport-Security",
-            value: "max-age=63072000; includeSubDomains; preload",
+            value: process.env.NODE_ENV === "production" ? "max-age=31536000" : "max-age=0",
           },
           {
             key: "Referrer-Policy",

@@ -2,8 +2,6 @@ import { z } from "zod";
 
 import { sanitizePhoneNumber, sanitizeTextInput } from "./sanitize";
 
-const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-
 function cleanRequiredString(maxLength: number, label: string) {
   return z
     .string()
@@ -13,11 +11,6 @@ function cleanRequiredString(maxLength: number, label: string) {
       (value) => value.length <= maxLength,
       `${label} must be ${maxLength} characters or fewer.`,
     );
-}
-
-function parseDateOnly(value: string): number {
-  const [year, month, day] = value.split("-").map(Number);
-  return Date.UTC(year, month - 1, day);
 }
 
 export const bookingGuestCountsSchema = z
@@ -67,39 +60,12 @@ export const bookingPaymentIntentSchema = z
 
 export const createBookingRequestSchema = z
   .object({
-    hotel_id: z.coerce.number().int().positive(),
-    check_in: z.string().regex(DATE_ONLY_PATTERN, "Check-in date is invalid."),
-    check_out: z.string().regex(DATE_ONLY_PATTERN, "Check-out date is invalid."),
-    guests: bookingGuestCountsSchema,
+    quote_id: z.string().min(1).max(32),
+    hold_id: z.string().min(1).max(50),
+    idempotency_key: z.string().min(1).max(128),
     customer: checkoutCustomerSchema,
     payment: bookingPaymentIntentSchema,
-    session_id: z.string().optional(),
-    room_selections: z.array(z.object({
-      room_type_id: z.number().int().positive(),
-      quantity: z.number().int().positive()
-    })).optional(),
   })
-  .strict()
-  .superRefine((value, context) => {
-    const checkIn = parseDateOnly(value.check_in);
-    const checkOut = parseDateOnly(value.check_out);
-    const nights = Math.round((checkOut - checkIn) / 86_400_000);
-
-    if (checkOut <= checkIn) {
-      context.addIssue({
-        code: "custom",
-        path: ["check_out"],
-        message: "Check-out must be after check-in.",
-      });
-    }
-
-    if (nights > 30) {
-      context.addIssue({
-        code: "custom",
-        path: ["check_out"],
-        message: "Bookings cannot exceed 30 nights.",
-      });
-    }
-  });
+  .strict();
 
 export type ParsedCreateBookingRequest = z.infer<typeof createBookingRequestSchema>;

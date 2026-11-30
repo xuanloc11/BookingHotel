@@ -144,6 +144,7 @@ export default function ExtranetFinance() {
         </div>
       </div>
 
+      <div className="alert alert-info" role="status">Khách thanh toán trực tiếp tại khách sạn. Doanh thu dưới đây là giá trị đơn lưu trú; chức năng rút tiền hiện chưa mở.</div>
       {/* Stats Cards */}
       <div className="row">
         {/* Số dư khả dụng */}
@@ -155,12 +156,12 @@ export default function ExtranetFinance() {
               <h2 className="text-white mt-2 mb-3">
                 {formatMoney(netBalance, "VND")}
               </h2>
-              <button 
+              {stats?.payouts_enabled && <button
                 className="btn btn-light btn-rounded"
                 onClick={() => setShowWithdrawModal(true)}
               >
                 Rút tiền về Ngân hàng
-              </button>
+              </button>}
             </div>
           </div>
         </div>
@@ -197,7 +198,7 @@ export default function ExtranetFinance() {
                 {commission > 0 ? `- ${formatMoney(commission, "VND")}` : "0 ₫"}
               </h2>
               <p className="mb-0 text-muted">
-                <span className="text-nowrap">Đã tự động cấn trừ</span>
+                <span>Ước tính theo tỷ lệ hiện tại, chưa cấn trừ hoặc thu hộ</span>
               </p>
             </div>
           </div>

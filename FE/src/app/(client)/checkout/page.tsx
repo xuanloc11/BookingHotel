@@ -1,5 +1,7 @@
 import Link from "next/link";
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
 
 import Breadcrumb from "@/components/layout/Breadcrumb";
 import CheckoutForm from "@/components/booking/CheckoutForm";
@@ -9,7 +11,8 @@ import AOSWrap from "@/helper/AOSWrap";
 import Preloader from "@/helper/Preloader";
 import { fetchHotelBySlug } from "@/lib/api/hotelApi";
 import { parseCheckoutParams } from "@/lib/checkout/checkoutParams";
-import { calculateBookingPrice } from "@/lib/checkout/pricing";
+import { fetchCurrentUser } from "@/lib/api/userApi";
+import { BackendApiError } from "@/lib/api/backend";
 import type { PageSearchParams } from "@/lib/hotelSearchParams";
 
 interface CheckoutPageProps {
@@ -45,7 +48,8 @@ function CheckoutMissingState() {
 }
 
 export default async function CheckoutPage({ searchParams }: CheckoutPageProps) {
-  const selection = parseCheckoutParams(await searchParams);
+  const params = await searchParams;
+  const selection = parseCheckoutParams(params);
 
   if (!selection) {
     return (
@@ -59,40 +63,28 @@ export default async function CheckoutPage({ searchParams }: CheckoutPageProps) 
     );
   }
 
-  const hotel = await fetchHotelBySlug(selection.hotel_id.toString());
-  
-  let nightlyRate = 0; // Will be the total nightly rate for all selected rooms
-  let selectedRoomsDisplay: {name: string, quantity: number, price: number}[] = [];
-
-  if (selection.room_selections && selection.room_selections.length > 0 && hotel.room_types) {
-    selection.room_selections.forEach(sel => {
-      const roomType = hotel.room_types?.find(r => r.id === sel.room_type_id);
-      if (roomType) {
-        nightlyRate += roomType.price * sel.quantity;
-        selectedRoomsDisplay.push({
-          name: roomType.name,
-          quantity: sel.quantity,
-          price: roomType.price
-        });
-      }
-    });
-  } else {
-    nightlyRate = hotel.price_per_night * selection.guests.rooms;
-  }
-
-  const price = calculateBookingPrice({
-    nightlyRate: nightlyRate, // This is already multiplied by quantity
-    checkIn: selection.check_in,
-    checkOut: selection.check_out,
-    guests: { ...selection.guests, rooms: 1 }, // Set rooms to 1 because nightlyRate is already total
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (typeof value === "string") query.set(key, value);
   });
+  const loginPath = `/login?next=${encodeURIComponent(`/checkout?${query.toString()}`)}`;
+  const sessionId = (await cookies()).get("sessionid")?.value;
+  if (!sessionId) redirect(loginPath);
+  let user;
+  try {
+    user = await fetchCurrentUser({ headers: { Cookie: `sessionid=${sessionId}` } });
+  } catch (error) {
+    if (error instanceof BackendApiError && error.status === 401) redirect(loginPath);
+    throw error;
+  }
+  const hotel = await fetchHotelBySlug(selection.hotel_id.toString());
 
   return (
     <AOSWrap>
       <Preloader />
       <Header />
       <Breadcrumb title='Thanh toán' sub_title='Đặt phòng' titleKey='checkout.title' subTitleKey='checkout.booking' />
-      <CheckoutForm hotel={hotel} price={price} selectedRoomsDisplay={selectedRoomsDisplay} selection={selection} />
+      <CheckoutForm hotel={hotel} selection={selection} user={user} />
       <Footer />
     </AOSWrap>
   );

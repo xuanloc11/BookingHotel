@@ -9,10 +9,12 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint src next.config.ts playwright.config.ts e2e",
+    "typecheck": "tsc --noEmit",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@hookform/resolvers": "^3.9.1",
+    "@hookform/resolvers": "^5.9.2",
     "@popperjs/core": "^2.11.8",
     "@srexi/purecounterjs": "^1.5.0",
     "@types/gsap": "^1.20.2",
@@ -21,11 +23,11 @@
     "gsap": "^3.14.2",
     "html2canvas": "^1.4.1",
     "jspdf": "^4.2.1",
-    "next": "^15.0.0",
+    "next": "15.5.29",
     "nice-select2": "^2.4.1",
-    "react": "19.1.0",
+    "react": "19.1.10",
     "react-datepicker": "^9.1.0",
-    "react-dom": "19.1.0",
+    "react-dom": "19.1.10",
     "react-fast-marquee": "^1.6.5",
     "react-hook-form": "^7.80.0",
     "react-hot-toast": "^2.6.0",
@@ -33,19 +35,20 @@
     "recharts": "^3.8.1",
     "sweetalert2": "^11.26.25",
     "swiper": "^12.0.3",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3",
+    "@playwright/test": "^1.65.1",
     "@types/aos": "^3.0.7",
     "@types/bootstrap": "^5.2.10",
     "@types/node": "^20",
-    "@types/react": "^19",
-    "@types/react-dom": "^19",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
     "@types/react-slick": "^0.23.13",
     "baseline-browser-mapping": "^2.9.19",
     "eslint": "^9",
-    "eslint-config-next": "15.5.3",
+    "eslint-config-next": "15.5.29",
     "typescript": "5.9.3"
   }
 }

@@ -33,14 +33,11 @@ export interface BookingPaymentIntent {
 }
 
 export interface CreateBookingRequest {
-  hotel_id: number;
-  room_selections?: { room_type_id: number; quantity: number }[];
-  check_in: string;
-  check_out: string;
-  guests: BookingGuestCounts;
+  quote_id: string;
+  hold_id: string;
+  idempotency_key: string;
   customer: BookingCustomerInfo;
   payment: BookingPaymentIntent;
-  session_id?: string;
 }
 
 export interface BookingPriceBreakdown {
@@ -51,7 +48,24 @@ export interface BookingPriceBreakdown {
   subtotal: number;
   taxes_and_fees: number;
   total: number;
+  tax_rate?: string;
+  nightly_totals?: { date: string; total: number }[];
+  cancellation_policy?: string;
+  cancellation_deadline?: string;
+  is_refundable?: boolean;
+  deposit_percentage?: number;
 }
+
+export interface BookingQuote {
+  quote_id: string;
+  expires_at: string;
+  selection: CheckoutSelection;
+  price: BookingPriceBreakdown;
+  room_lines: { room_type_id: number; room_type_name: string; quantity: number; price: number; subtotal: number }[];
+  payment_methods: PaymentMethod[];
+}
+
+export interface RoomHoldResponse extends BookingQuote { hold_id: string }
 
 export interface CreateBookingResponse {
   booking_id: string;
@@ -86,6 +100,16 @@ export interface BookingSummary {
   deposit_amount?: number;
   is_deposit_paid?: boolean;
   is_refundable?: boolean;
+  review?: BookingReview | null;
+}
+
+export interface BookingReview {
+  id: number;
+  rating: number;
+  content: string;
+  reply: string;
+  status: "pending" | "replied";
+  created_at: string;
 }
 
 export interface BookingListResponse {

@@ -219,10 +219,10 @@ const RoomDetailsInner: FC = () => {
                     Description It is a long established fact that a reader will
                     be distrac by any websites look for ways mornings of spring
                     prevent AdBlock from blocking annoying ads. As a result,
-                    we've focused on improving our funct so that we can overcome
+                    we&apos;ve focused on improving our funct so that we can overcome
                     these anti-ad blocking attempts. Of course, you can help us
                     continue improve our ad blocking ability by reporting any
-                    time you run into a website that won't allow you to block
+                    time you run into a website that won&apos;t allow you to block
                     the readable content of a page when looking at its layout.
                     It is a long established fact
                   </p>

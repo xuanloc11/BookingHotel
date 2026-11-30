@@ -1,4 +1,5 @@
 export interface UserProfile {
+  pending_email?: string;
   id: number | string;
   email: string;
   full_name: string;

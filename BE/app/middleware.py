@@ -17,10 +17,12 @@ class AntiScrapingMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
+        if not request.path.startswith('/api/hotels'):
+            return self.get_response(request)
         user_agent = request.META.get('HTTP_USER_AGENT', '').lower()
         
         # Check if the user agent is empty or matches known bot patterns
-        if not user_agent or any(bot in user_agent for bot in self.BLOCKED_USER_AGENTS):
+        if any(bot in user_agent for bot in self.BLOCKED_USER_AGENTS):
             logger.warning(f"Blocked potential scraper with User-Agent: {user_agent} - IP: {request.META.get('REMOTE_ADDR')}")
             return HttpResponseForbidden("Access Denied: Suspected Bot/Scraping Activity")
             

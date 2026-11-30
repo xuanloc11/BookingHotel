@@ -13,7 +13,7 @@ const checkoutSelectionSchema = z
     room_selections: z.array(z.object({
       room_type_id: z.number().int().positive(),
       quantity: z.number().int().positive()
-    })).optional(),
+    })).min(1).max(6),
     check_in: z.string().regex(DATE_ONLY_PATTERN),
     check_out: z.string().regex(DATE_ONLY_PATTERN),
     guests: bookingGuestCountsSchema,
@@ -41,7 +41,7 @@ export function parseCheckoutParams(
     if (rsString) {
       parsedRoomSelections = JSON.parse(rsString);
     }
-  } catch(e) {}
+  } catch { return null; }
 
   const result = checkoutSelectionSchema.safeParse({
     hotel_id: firstValue(params, "hotelId"),

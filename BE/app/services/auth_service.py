@@ -1,126 +1,121 @@
-from __future__ import annotations
-
 from dataclasses import dataclass
-from secrets import token_urlsafe
 
 from django.contrib.auth import authenticate, get_user_model
+from django.contrib.auth.password_validation import validate_password
+from django.contrib.auth.tokens import PasswordResetTokenGenerator, default_token_generator
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
+from django.db import IntegrityError, transaction
+from django.utils.encoding import force_str
+from django.utils.http import urlsafe_base64_decode
 
 from app.models import AuthToken, Profile
-
+from app.services.booking_validation import text
+from app.services.email_service import EmailService
+from app.services.errors import BookingError
 
 User = get_user_model()
+
+
+class EmailVerificationTokens(PasswordResetTokenGenerator):
+    key_salt = 'bookinghotel.email-verification'
+
+    def _make_hash_value(self, user, timestamp):
+        profile = Profile.objects.get(user=user)
+        return f'{super()._make_hash_value(user, timestamp)}:{profile.email_verified_at}:{profile.pending_email}'
+
+
+verification_tokens = EmailVerificationTokens()
 
 
 @dataclass
 class AuthResult:
     user: User
-    access_token: str
-    refresh_token: str
+
+
+def normalized_email(value):
+    email = text(value, 'email', maximum=254).lower()
+    try:
+        validate_email(email)
+    except ValidationError:
+        raise BookingError('Địa chỉ email không hợp lệ.', fields={'email': 'Kiểm tra lại email.'}) from None
+    return email
+
+
+def valid_password(password, user):
+    if not isinstance(password, str) or len(password) > 128:
+        raise BookingError('Mật khẩu phải có từ 8 đến 128 ký tự.', fields={'password': 'Kiểm tra lại mật khẩu.'})
+    try:
+        validate_password(password, user)
+    except ValidationError as error:
+        raise BookingError('Mật khẩu chưa đủ mạnh.', fields={'password': ' '.join(error.messages)}) from None
 
 
 class AuthService:
-    def register(self, full_name: str, email: str, password: str, password_confirm: str) -> AuthResult:
+    @transaction.atomic
+    def request_email_change(self, user, email):
+        email = normalized_email(email)
+        if email == user.email:
+            return
+        if User.objects.filter(username=email).exclude(pk=user.pk).exists():
+            raise BookingError('Email này đã được sử dụng.', fields={'email': 'Chọn email khác.'})
+        profile = Profile.objects.select_for_update().get(user=user)
+        profile.pending_email = email
+        profile.save(update_fields=['pending_email'])
+        EmailService.send_verification_email(user, verification_tokens.make_token(user), recipient=email)
+
+    @transaction.atomic
+    def register(self, full_name, email, password, password_confirm):
+        email = normalized_email(email)
+        full_name = text(full_name, 'full_name', maximum=255)
         if password != password_confirm:
-            raise ValueError('Password confirmation does not match.')
-
-        normalized_email = email.strip().lower()
-        existing_user = User.objects.filter(username=normalized_email).first()
-        if existing_user:
-            if not existing_user.is_active:
-                raise ValueError('Tài khoản này đã được đăng ký nhưng chưa xác nhận email. Vui lòng kiểm tra email hoặc dùng email khác để đăng ký.')
-            raise ValueError('Email này đã được sử dụng.')
-
-        user = User.objects.create_user(
-            username=normalized_email,
-            email=normalized_email,
-            password=password,
-            is_active=False,
-        )
-        Profile.objects.update_or_create(
-            user=user,
-            defaults={'full_name': full_name.strip()},
-        )
-
-        from django.contrib.auth.tokens import default_token_generator
-        from app.services.email_service import EmailService
-
-        token = default_token_generator.make_token(user)
-        EmailService.send_verification_email(user, token)
-
-        return AuthResult(user=user, access_token="", refresh_token="")
-
-    def login(self, email: str, password: str) -> AuthResult:
-        normalized_email = email.strip().lower()
-        
+            raise BookingError('Xác nhận mật khẩu không khớp.', fields={'password_confirm': 'Nhập lại mật khẩu.'})
+        candidate = User(username=email, email=email)
+        valid_password(password, candidate)
         try:
-            db_user = User.objects.filter(email=normalized_email).first()
-            username = db_user.username if db_user else normalized_email
-        except Exception:
-            username = normalized_email
+            with transaction.atomic():
+                user = User.objects.create_user(username=email, email=email, password=password, is_active=False)
+        except IntegrityError:
+            raise BookingError('Email này đã được đăng ký. Hãy đăng nhập hoặc đặt lại mật khẩu.', fields={'email': 'Email đã được sử dụng.'}) from None
+        Profile.objects.create(user=user, full_name=full_name)
+        EmailService.send_verification_email(user, verification_tokens.make_token(user))
+        return AuthResult(user)
 
-        user = authenticate(username=username, password=password)
-
-        if not user:
-            raise ValueError('Invalid email or password.')
-
+    def login(self, email, password):
+        email = normalized_email(email)
+        if not isinstance(password, str) or len(password) > 128:
+            raise BookingError('Email hoặc mật khẩu không đúng.', status=401)
+        user = authenticate(username=email, password=password)
+        if user is None:
+            raise BookingError('Email hoặc mật khẩu không đúng, hoặc tài khoản chưa được xác nhận.', code='invalid_credentials', status=401)
         Profile.objects.get_or_create(user=user, defaults={'full_name': user.get_full_name() or user.email})
-        return self._issue_tokens(user)
+        AuthToken.objects.filter(user=user).delete()
+        return AuthResult(user)
 
-    def reset_password(self, email: str) -> str:
-        normalized_email = email.strip().lower()
-        user = User.objects.filter(username=normalized_email).first()
+    def reset_password(self, email):
+        email = normalized_email(email)
+        user = User.objects.filter(username=email, is_active=True).first()
         if user:
-            from django.contrib.auth.tokens import default_token_generator
-            from app.services.email_service import EmailService
-
-            token = default_token_generator.make_token(user)
-            EmailService.send_password_reset_email(user, token)
-            return 'Đã gửi hướng dẫn đặt lại mật khẩu vào email của bạn.'
-
+            EmailService.send_password_reset_email(user, default_token_generator.make_token(user))
         return 'Nếu email tồn tại, hướng dẫn đặt lại mật khẩu đã được gửi.'
 
-    def confirm_reset_password(self, uidb64: str, token: str, new_password: str) -> bool:
-        from django.utils.http import urlsafe_base64_decode
-        from django.utils.encoding import force_str
-        from django.contrib.auth.tokens import default_token_generator
-
+    @transaction.atomic
+    def confirm_reset_password(self, uidb64, token, new_password):
         try:
             uid = force_str(urlsafe_base64_decode(uidb64))
-            user = User.objects.get(pk=uid)
-        except (TypeError, ValueError, OverflowError, User.DoesNotExist):
-            user = None
+            user = User.objects.select_for_update().get(pk=uid, is_active=True)
+        except (TypeError, ValueError, OverflowError, UnicodeDecodeError, User.DoesNotExist):
+            return False
+        if not isinstance(token, str) or not default_token_generator.check_token(user, token):
+            return False
+        valid_password(new_password, user)
+        user.set_password(new_password)
+        user.save(update_fields=['password'])
+        # Django sessions include the password hash and are invalidated on the
+        # next request; delete legacy bearer credentials at the same time.
+        AuthToken.objects.filter(user=user).delete()
+        return True
 
-        if user is not None and default_token_generator.check_token(user, token):
-            user.set_password(new_password)
-            user.save()
-            return True
-        return False
-
-    def logout(self, user: User | None = None, access_token: str | None = None) -> None:
-        if access_token:
-            AuthToken.objects.filter(access_token=access_token).delete()
-
+    def logout(self, user=None):
         if user and user.is_authenticated:
             AuthToken.objects.filter(user=user).delete()
-
-    def authenticate_token(self, access_token: str):
-        token = AuthToken.objects.select_related('user').filter(access_token=access_token).first()
-        if not token:
-            return None
-
-        token.touch()
-        return token.user
-
-    def _issue_tokens(self, user: User) -> AuthResult:
-        token, _ = AuthToken.objects.update_or_create(
-            user=user,
-            defaults={
-                'access_token': token_urlsafe(32),
-                'refresh_token': token_urlsafe(32),
-            },
-        )
-        return AuthResult(
-            user=user,
-            access_token=token.access_token,
-            refresh_token=token.refresh_token,
-        )

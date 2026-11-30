@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { getVendorRooms, createVendorRoom, updateVendorRoom, deleteVendorRoom } from "@/lib/api/vendorApi";
+import VendorInventoryCalendar from "@/components/hotel/VendorInventoryCalendar";
 
 export default function VendorRoomsManage() {
   const [rooms, setRooms] = useState<any[]>([]);
@@ -87,7 +88,7 @@ export default function VendorRoomsManage() {
     setSaving(true);
     // Parse features từ raw string khi submit
     const parsedFeatures = featuresRaw.split(',').map((s: string) => s.trim()).filter(Boolean);
-    const dataToSave = { ...formData, features: parsedFeatures };
+    const dataToSave = { ...formData, price: Number(formData.price), capacity: Number(formData.capacity), available_rooms: Number(formData.available_rooms), features: parsedFeatures };
     try {
       if (editingRoom === 'new') {
         await createVendorRoom(dataToSave);
@@ -120,6 +121,8 @@ export default function VendorRoomsManage() {
           </button>
         )}
       </div>
+
+      {!editingRoom && rooms.length > 0 && <VendorInventoryCalendar rooms={rooms} />}
 
       {/* Toolbar: Search & Filter */}
       {!editingRoom && (

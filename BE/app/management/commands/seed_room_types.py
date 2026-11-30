@@ -51,9 +51,9 @@ class Command(BaseCommand):
                     hotel=hotel,
                     name=template["name"],
                     defaults={
-                        "price": price,
+                        "base_price": price,
                         "capacity": template["capacity"],
-                        "available_rooms": template["available_rooms"],
+                        "total_rooms": template["available_rooms"],
                         "features": template["features"],
                     },
                 )

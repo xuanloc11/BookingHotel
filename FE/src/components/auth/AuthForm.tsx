@@ -14,6 +14,7 @@ import { useAuth } from "@/lib/auth/AuthContext";
 import { useLanguage } from "@/lib/i18n/LanguageContext";
 import { sanitizeTextInput } from "@/lib/validation/sanitize";
 import toast from "react-hot-toast";
+import { BackendApiError } from "@/lib/api/backend";
 
 type AuthMode = "login" | "register" | "forgot-password";
 
@@ -30,8 +31,6 @@ export default function AuthForm({ mode, nextPath }: AuthFormProps) {
   const router = useRouter();
   const { setUser } = useAuth();
   const { t } = useLanguage();
-  const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [isRateLimited, setIsRateLimited] = useState(false);
   const [isUnauthorized, setIsUnauthorized] = useState(false);
@@ -77,7 +76,7 @@ export default function AuthForm({ mode, nextPath }: AuthFormProps) {
           password,
           password_confirm: passwordConfirm,
         });
-        toast.success((regResponse as any).message || "Đăng ký thành công! Vui lòng kiểm tra email để xác nhận.");
+        toast.success(regResponse.message || "Đăng ký thành công! Vui lòng kiểm tra email để xác nhận.");
         // Redirect to login or just clear form
         router.push("/login");
         router.refresh();
@@ -90,14 +89,15 @@ export default function AuthForm({ mode, nextPath }: AuthFormProps) {
       });
       persistAuthSession(loginResponse);
       setUser(loginResponse.user);
-      router.push(nextPath || "/profile");
+      const destination = nextPath?.startsWith("/") && !nextPath.startsWith("//") && !nextPath.includes("\\") ? nextPath : "/profile";
+      router.push(destination);
       router.refresh();
     } catch (requestError) {
       let isHandled = false;
-      if (requestError instanceof Error && requestError.message.includes("429")) {
+      if (requestError instanceof BackendApiError && requestError.status === 429) {
         setIsRateLimited(true);
         isHandled = true;
-      } else if (requestError instanceof Error && requestError.message.includes("401")) {
+      } else if (requestError instanceof BackendApiError && requestError.status === 401) {
         setIsUnauthorized(true);
         isHandled = true;
       }

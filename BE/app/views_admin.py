@@ -1,4 +1,5 @@
 import json
+from functools import wraps
 from datetime import datetime, timedelta
 
 from django.http import HttpRequest, JsonResponse
@@ -7,9 +8,11 @@ from django.db.models import Sum, Count, Q
 from django.db.models.functions import TruncMonth, TruncDay
 from django.contrib.auth import get_user_model
 from django.shortcuts import get_object_or_404
+from django.db import transaction
 
 from app.models import Profile, Hotel, Booking
-from app.views import _get_authenticated_user, _json_error, _parse_json_body
+from app.views import _get_authenticated_user, _json_error, _parse_json_body, api_errors
+from app.services.booking_service import BookingService
 
 User = get_user_model()
 
@@ -24,6 +27,8 @@ def _is_admin(user) -> bool:
 
 
 def admin_required(view_func):
+    @wraps(view_func)
+    @api_errors
     def wrapper(request: HttpRequest, *args, **kwargs):
         user = _get_authenticated_user(request)
         if not user or not _is_admin(user):
@@ -176,6 +181,7 @@ def list_hotels(request, user):
 
 @require_http_methods(['PUT', 'DELETE'])
 @admin_required
+@transaction.atomic
 def manage_user(request, user, user_id: int):
     target_user = get_object_or_404(User, id=user_id)
     
@@ -183,8 +189,10 @@ def manage_user(request, user, user_id: int):
     if request.method == 'DELETE':
         if target_user.id == user.id:
             return _json_error('You cannot delete your own account.', status=400)
-        target_user.delete()
-        return JsonResponse({'message': 'User deleted successfully.'})
+        target_user.is_active = False
+        target_user.save(update_fields=['is_active'])
+        Hotel.objects.filter(owner=target_user).update(status=Hotel.STATUS_REJECTED)
+        return JsonResponse({'message': 'Tài khoản đã được vô hiệu hóa; lịch sử được giữ nguyên.'})
         
     if request.method == 'PUT':
         try:
@@ -242,7 +250,7 @@ def manage_hotel(request, user, hotel_id: int):
 @require_http_methods(['GET'])
 @admin_required
 def list_bookings(request, user):
-    bookings = Booking.objects.all().prefetch_related('rooms').order_by('-created_at')
+    bookings = Booking.objects.all().prefetch_related('rooms', 'review').order_by('-created_at')
     return JsonResponse({'bookings': [b.to_summary() for b in bookings]})
 
 @require_http_methods(['GET'])
@@ -300,84 +308,23 @@ def list_withdrawals(request, user):
             'created_at': w.created_at.isoformat(),
             'processed_at': w.processed_at.isoformat() if w.processed_at else None
         })
-    return JsonResponse({'withdrawals': data})
-
-def _process_withdrawal(withdrawal, status, admin_user):
-    from django.utils import timezone
-    from app.models import WithdrawalRequest, Transaction, Hotel
-    from app.services.withdrawal_events import WithdrawalEventSubject, WithdrawalNotificationObserver, WithdrawalEventContext
-    import uuid
-
-    if withdrawal.status != WithdrawalRequest.STATUS_PENDING:
-        return False, 'Yêu cầu này đã được xử lý trước đó.'
-
-    withdrawal.status = status
-    withdrawal.processed_at = timezone.now()
-    withdrawal.save()
-
-    if status == WithdrawalRequest.STATUS_APPROVED:
-        # Trừ tiền (tạo Transaction Payout)
-        hotel = Hotel.objects.filter(owner=withdrawal.vendor).first()
-        if hotel:
-            Transaction.objects.create(
-                hotel=hotel,
-                transaction_id=f"PO-{uuid.uuid4().hex[:8].upper()}",
-                type=Transaction.TYPE_PAYOUT,
-                amount=withdrawal.amount,
-                net_amount=withdrawal.amount,
-                description=f"Rút tiền về {withdrawal.bank_name}",
-                status=Transaction.STATUS_COMPLETED
-            )
-
-    # Gửi sự kiện qua Observer pattern
-    subject = WithdrawalEventSubject()
-    subject.attach(WithdrawalNotificationObserver())
-    
-    subject.notify(WithdrawalEventContext(
-        event_name='withdrawal.processed',
-        payload={
-            'withdrawal_id': withdrawal.id,
-            'vendor_email': withdrawal.vendor.email,
-            'amount': withdrawal.amount,
-            'status': status,
-            'bank_name': withdrawal.bank_name,
-            'account_number': withdrawal.account_number,
-            'account_name': withdrawal.account_name
-        }
-    ))
-
-    return True, f'Withdrawal has been {status}.'
+    return JsonResponse({'withdrawals': data, 'payouts_enabled': False})
 
 @require_http_methods(['POST'])
 @admin_required
 def approve_withdrawal(request, user, withdrawal_id: int):
-    from app.models import WithdrawalRequest
-    withdrawal = get_object_or_404(WithdrawalRequest, id=withdrawal_id)
-    success, message = _process_withdrawal(withdrawal, WithdrawalRequest.STATUS_APPROVED, user)
-    if not success:
-        return _json_error(message, status=400)
-    return JsonResponse({'message': message})
+    return _json_error('Chức năng chi trả chưa mở trong giai đoạn thanh toán tại khách sạn.', status=403, code='payouts_unavailable')
 
 @require_http_methods(['POST'])
 @admin_required
 def reject_withdrawal(request, user, withdrawal_id: int):
-    from app.models import WithdrawalRequest
-    withdrawal = get_object_or_404(WithdrawalRequest, id=withdrawal_id)
-    success, message = _process_withdrawal(withdrawal, WithdrawalRequest.STATUS_REJECTED, user)
-    if not success:
-        return _json_error(message, status=400)
-    return JsonResponse({'message': message})
+    return _json_error('Chức năng chi trả chưa mở trong giai đoạn thanh toán tại khách sạn.', status=403, code='payouts_unavailable')
 
 @require_http_methods(['PUT'])
 @admin_required
 def cancel_booking_admin(request, user, booking_id: str):
-    booking = get_object_or_404(Booking, booking_id=booking_id)
-    if booking.status in [Booking.STATUS_COMPLETED, Booking.STATUS_CANCELLED]:
-        return _json_error('Không thể hủy đơn đã hoàn tất hoặc đã hủy.', status=400)
-        
-    booking.status = Booking.STATUS_CANCELLED
-    booking.save()
-    return JsonResponse({'message': 'Booking cancelled successfully.'})
+    data = _parse_json_body(request) if request.body else {}
+    return JsonResponse(BookingService().transition(booking_id, user, Booking.STATUS_CANCELLED, reason=data.get('reason', '')))
 
 @require_http_methods(['PUT'])
 @admin_required
@@ -390,7 +337,4 @@ def update_booking_status_admin(request, user, booking_id: str):
     if status not in [Booking.STATUS_NO_SHOW, Booking.STATUS_RELOCATED]:
         return _json_error('Trạng thái không hợp lệ (chỉ hỗ trợ no_show, relocated).', status=400)
         
-    booking = get_object_or_404(Booking, booking_id=booking_id)
-    booking.status = status
-    booking.save()
-    return JsonResponse({'message': f'Đã cập nhật trạng thái đơn thành {status}.'})
+    return JsonResponse(BookingService().transition(booking_id, user, status, reason=data.get('reason', '')))

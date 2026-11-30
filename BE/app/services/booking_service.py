@@ -1,355 +1,271 @@
-from __future__ import annotations
-
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time, timedelta
+from decimal import Decimal, ROUND_HALF_UP
+from hashlib import sha256
+import json
+from secrets import compare_digest
 from uuid import uuid4
 
+from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import Avg, Count, F
+from django.utils import timezone
 
-from django.utils.timezone import now
-from datetime import timedelta
-from app.models import Booking, RoomHold, Hotel, RoomType, BookingRoom
-from app.repositories.hotel_repository import HotelRepository
-from app.services.booking_events import (
-    BookingAuditObserver,
-    BookingConfirmationObserver,
-    BookingEventContext,
-    BookingEventSubject,
-)
-
-
-DEFAULT_TAX_RATE = 0.1
+from app.models import Booking, BookingQuote, BookingRoom, BookingStatusHistory, Hotel, Profile, Review, RoomAvailability, RoomHold, RoomHoldLine
+from app.services import booking_validation as validation
+from app.services.email_service import EmailService
+from app.services.errors import BookingError
+from app.services.inventory_service import InventoryService
 
 
 @dataclass
 class BookingCreationResult:
     booking: Booking
     payload: dict
+    created: bool = True
 
 
 class BookingService:
-    def __init__(self, hotel_repository: HotelRepository | None = None) -> None:
-        self.hotel_repository = hotel_repository or HotelRepository()
-        self.booking_events = BookingEventSubject()
-        self.booking_events.attach(BookingConfirmationObserver())
-        self.booking_events.attach(BookingAuditObserver())
+    def __init__(self):
+        self.inventory = InventoryService()
 
-    def calculate_price(self, subtotal: int, check_in: str, check_out: str) -> dict:
-        check_in_date = self._parse_date(check_in)
-        check_out_date = self._parse_date(check_out)
-        nights = max(1, (check_out_date - check_in_date).days)
-        taxes_and_fees = round(subtotal * DEFAULT_TAX_RATE)
+    def _require_user(self, user):
+        if not user or not user.is_authenticated or not user.is_active:
+            raise BookingError('Vui lòng đăng nhập để đặt phòng.', code='authentication_required', status=401)
 
-        return {
-            'currency': 'VND',
-            'nightly_rate': round(subtotal / nights) if nights > 0 else subtotal,
-            'nights': nights,
-            'subtotal': subtotal,
-            'taxes_and_fees': taxes_and_fees,
-            'total': subtotal + taxes_and_fees,
-        }
+    def _lock_user(self, user):
+        self._require_user(user)
+        self._require_user(get_user_model().objects.select_for_update().get(pk=user.pk))
+
+    def _quote(self, quote_id, user):
+        quote_id = validation.text(quote_id, 'quote_id', maximum=32)
+        quote = BookingQuote.objects.filter(quote_id=quote_id, user=user).first()
+        if quote is None:
+            raise BookingError('Không tìm thấy báo giá.', code='quote_not_found', status=404)
+        return quote
+
+    def _active_quote(self, quote):
+        if quote.expires_at <= timezone.now():
+            raise BookingError('Báo giá đã hết hạn. Vui lòng kiểm tra và giữ phòng lại.', code='quote_expired', status=409)
+        validation.stay_dates(quote.selection['check_in'], quote.selection['check_out'])
+
+    def quote_payload(self, quote):
+        return {'quote_id': quote.quote_id, 'expires_at': quote.expires_at.isoformat(), 'selection': quote.selection,
+                'price': quote.price, 'room_lines': quote.room_lines, 'payment_methods': ['pay_at_hotel']}
+
+    def create_quote(self, payload, user):
+        self._require_user(user)
+        selection = validation.selection(payload)
+        hotel = Hotel.objects.filter(pk=selection['hotel_id'], status=Hotel.STATUS_APPROVED).first()
+        if hotel is None:
+            raise BookingError('Không tìm thấy khách sạn đang mở bán.', status=404)
+        types = self.inventory.selected_types(hotel, selection)
+        calendar = self.inventory.ensure_available(hotel, selection, user_role='member')
+        lines, nightly_totals = [], {}
+        for requested in selection['room_selections']:
+            room = types[requested['room_type_id']]
+            quantity = requested['quantity']
+            rates = [{'date': day['date'], 'unit_price': day['nightly_rate'], 'total': day['nightly_rate'] * quantity}
+                     for day in calendar[room.id]]
+            if any(rate['unit_price'] <= 0 for rate in rates):
+                raise BookingError('Khách sạn chưa thiết lập giá hợp lệ cho thời gian này.', code='rate_unavailable', status=409)
+            for rate in rates:
+                nightly_totals[rate['date']] = nightly_totals.get(rate['date'], 0) + rate['total']
+            lines.append({'room_type_id': room.id, 'room_type_name': room.name, 'quantity': quantity,
+                          'price': rates[0]['unit_price'], 'subtotal': sum(rate['total'] for rate in rates), 'nightly_rates': rates})
+        subtotal = sum(line['subtotal'] for line in lines)
+        tax_rate = Decimal(settings.BOOKING_TAX_RATE)
+        if not Decimal('0') <= tax_rate <= Decimal('1'):
+            raise BookingError('Cấu hình giá chưa hợp lệ.', status=503)
+        taxes = int((Decimal(subtotal) * tax_rate).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+        start = datetime.strptime(selection['check_in'], '%Y-%m-%d').date()
+        deadline = timezone.make_aware(datetime.combine(start - timedelta(days=hotel.cancellation_free_days), time.min))
+        policy = hotel.cancellation_policy or (
+            f'Hủy miễn phí trước {deadline.strftime("%d/%m/%Y %H:%M")} (giờ Việt Nam).'
+            if hotel.is_refundable else 'Phòng không áp dụng hoàn tiền khi hủy theo chính sách khách sạn.')
+        price = {'currency': 'VND', 'nightly_rate': next(iter(nightly_totals.values())),
+                 'nights': len(nightly_totals), 'rooms': selection['guests']['rooms'], 'subtotal': subtotal,
+                 'tax_rate': str(tax_rate), 'taxes_and_fees': taxes, 'total': subtotal + taxes,
+                 'nightly_totals': [{'date': day, 'total': amount} for day, amount in nightly_totals.items()],
+                 'cancellation_policy': policy, 'cancellation_deadline': deadline.isoformat(), 'is_refundable': hotel.is_refundable,
+                 'deposit_percentage': hotel.deposit_percentage, 'room_lines': lines}
+        quote = BookingQuote.objects.create(quote_id=uuid4().hex, user=user, hotel=hotel, selection=selection,
+            price=price, room_lines=lines, expires_at=timezone.now() + timedelta(minutes=settings.ROOM_HOLD_MINUTES))
+        return self.quote_payload(quote)
 
     @transaction.atomic
-    def create_booking(self, payload: dict, user=None) -> BookingCreationResult:
-        if payload.get('session_id'):
-            RoomHold.objects.filter(session_id=payload['session_id'], is_active=True).update(is_active=False)
+    def create_room_hold(self, payload, user=None):
+        self._lock_user(user)
+        quote = self._quote(payload.get('quote_id', ''), user)
+        hotel = self.inventory.lock_hotel(quote.hotel_id)
+        self._active_quote(quote)
+        if Booking.objects.filter(quote=quote).exists():
+            raise BookingError('Báo giá này đã được dùng để đặt phòng.', code='quote_consumed', status=409)
+        hold = RoomHold.objects.filter(quote=quote, user=user).first()
+        if hold and hold.is_active and hold.expires_at > timezone.now():
+            return {'hold_id': hold.hold_id, **self.quote_payload(quote)}
+        RoomHold.objects.filter(user=user, hotel=hotel, is_active=True).update(is_active=False)
+        self.inventory.ensure_available(hotel, quote.selection)
+        hold, _ = RoomHold.objects.update_or_create(quote=quote, defaults={
+            'hold_id': uuid4().hex, 'user': user, 'hotel': hotel, 'session_id': '', 'room_type': None,
+            'check_in': quote.selection['check_in'], 'check_out': quote.selection['check_out'],
+            'rooms': quote.selection['guests']['rooms'], 'expires_at': quote.expires_at, 'is_active': True})
+        hold.lines.all().delete()
+        RoomHoldLine.objects.bulk_create([RoomHoldLine(hold=hold, room_type_id=room['room_type_id'], quantity=room['quantity'])
+            for room in quote.selection['room_selections']])
+        return {'hold_id': hold.hold_id, **self.quote_payload(quote)}
 
-        # Chống Double-Booking (Lớp 1)
-        customer = payload.get('customer', {})
-        email = customer.get('email', '')
-        phone = customer.get('phone', '')
-        
-        if email or phone:
-            ten_minutes_ago = now() - timedelta(minutes=10)
-            from django.db.models import Q
-            contact_q = Q()
-            if email:
-                contact_q |= Q(customer__email=email)
-            if phone:
-                contact_q |= Q(customer__phone=phone)
-                
-            recent_duplicate = Booking.objects.filter(
-                hotel_id=int(payload['hotel_id']),
-                check_in=payload['check_in'],
-                check_out=payload['check_out'],
-                created_at__gte=ten_minutes_ago
-            ).filter(contact_q).exists()
-            
-            if recent_duplicate:
-                raise ValueError('Hệ thống ghi nhận bạn vừa đặt thành công đơn này cách đây ít phút. Vui lòng kiểm tra Email hoặc tra cứu đơn hàng để tránh đặt trùng. Nếu bạn muốn đặt thêm phòng, vui lòng quay lại trang chọn phòng và tăng số lượng.')
+    @transaction.atomic
+    def release_hold(self, hold_id, user):
+        self._require_user(user)
+        hold = RoomHold.objects.filter(hold_id=hold_id, user=user).first()
+        if hold is None:
+            raise BookingError('Không tìm thấy lượt giữ phòng.', status=404)
+        self.inventory.lock_hotel(hold.hotel_id, approved=False)
+        RoomHold.objects.filter(pk=hold.pk, is_active=True).update(is_active=False)
 
-        hotel = self.hotel_repository.get_by_id(int(payload['hotel_id']))
-        if not hotel:
-            raise ValueError('Hotel not found.')
-        
-        # Serialize booking creations for this hotel to prevent race condition overbooking
-        hotel_model = Hotel.objects.select_for_update().get(id=int(payload['hotel_id']))
+    @transaction.atomic
+    def create_booking(self, payload, user=None):
+        self._lock_user(user)
+        key = validation.text(payload.get('idempotency_key', ''), 'idempotency_key', maximum=128)
+        quote_id = validation.text(payload.get('quote_id', ''), 'quote_id', maximum=32)
+        hold_id = validation.text(payload.get('hold_id', ''), 'hold_id', maximum=50)
+        customer = validation.customer(payload.get('customer'))
+        payment = validation.payment(payload.get('payment'))
+        fingerprint = sha256(json.dumps({'quote_id': quote_id, 'hold_id': hold_id, 'customer': customer, 'payment': payment},
+                                        sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        existing = Booking.objects.filter(user=user, idempotency_key=key).first()
+        if existing:
+            if existing.request_fingerprint != fingerprint:
+                raise BookingError('Yêu cầu thử lại có thông tin khác với lần trước.', code='idempotency_conflict', status=409)
+            return BookingCreationResult(existing, self._booking_payload(existing), created=False)
+        quote = self._quote(quote_id, user)
+        hotel = self.inventory.lock_hotel(quote.hotel_id)
+        self._active_quote(quote)
+        if Booking.objects.filter(quote=quote).exists():
+            raise BookingError('Báo giá này đã được dùng để đặt phòng.', code='quote_consumed', status=409)
+        hold = RoomHold.objects.filter(hold_id=hold_id, quote=quote, user=user, is_active=True, expires_at__gt=timezone.now()).first()
+        if hold is None:
+            raise BookingError('Lượt giữ phòng đã hết hạn hoặc không còn hiệu lực.', code='hold_expired', status=409)
+        self.inventory.ensure_available(hotel, quote.selection, exclude_hold_id=hold.hold_id)
+        booking = Booking.objects.create(user=user, quote=quote, idempotency_key=key, request_fingerprint=fingerprint,
+            booking_id=f'BK-{uuid4().hex[:16].upper()}', hotel=hotel, hotel_name=hotel.name, hotel_thumbnail=hotel.thumbnail,
+            check_in=quote.selection['check_in'], check_out=quote.selection['check_out'], guests=quote.selection['guests'],
+            customer=customer, payment=payment, status=Booking.STATUS_PENDING, currency='VND', total=quote.price['total'], price=quote.price,
+            deposit_amount=int(Decimal(quote.price['total']) * Decimal(quote.price['deposit_percentage']) / 100),
+            cancellation_deadline=datetime.fromisoformat(quote.price['cancellation_deadline']), is_refundable=quote.price['is_refundable'],
+            is_group_booking=quote.selection['guests']['rooms'] >= 10)
+        BookingRoom.objects.bulk_create([BookingRoom(booking=booking, room_type_id=line['room_type_id'],
+            room_type_name=line['room_type_name'], quantity=line['quantity'], price=line['price']) for line in quote.room_lines])
+        hold.is_active = False
+        hold.save(update_fields=['is_active'])
+        history = BookingStatusHistory.objects.create(booking=booking, actor=user, to_status=Booking.STATUS_PENDING)
+        EmailService.queue_booking_notification(booking, history)
+        return BookingCreationResult(booking, self._booking_payload(booking))
 
-        room_selections = payload.get('room_selections', [])
-        if not room_selections:
-            # Fallback for old requests
-            room_selections = []
-            if payload.get('room_type_id'):
-                room_selections.append({
-                    'room_type_id': payload.get('room_type_id'),
-                    'quantity': int(payload['guests']['rooms'])
-                })
+    def _booking_payload(self, booking):
+        return {**booking.to_summary(), 'customer_email': booking.customer.get('email', ''),
+                'confirmation_message': 'Đã nhận yêu cầu đặt phòng. Vui lòng chờ khách sạn xác nhận.'}
 
-        subtotal = 0
-        room_objects_to_create = []
-        
-        from app.services.hotel_service import HotelService
-        hotel_svc = HotelService()
+    def list_user_bookings(self, user):
+        return [booking.to_summary() for booking in Booking.objects.filter(user=user).prefetch_related('rooms', 'review').order_by('-created_at')]
 
-        check_in_date = self._parse_date(payload['check_in']).date()
-        check_out_date = self._parse_date(payload['check_out']).date()
-
-        from app.models import RoomAvailability
-        from django.db.models import F
-
-        if room_selections:
-            for selection in room_selections:
-                try:
-                    room_type = RoomType.objects.get(id=selection['room_type_id'], hotel_id=hotel['id'])
-                    qty = int(selection['quantity'])
-                    if qty <= 0:
-                        raise ValueError(f"Số lượng phòng không hợp lệ ({qty}). Phải lớn hơn 0.")
-                    
-                    days_count = (check_out_date - check_in_date).days
-                    availabilities = RoomAvailability.objects.filter(
-                        room_type=room_type,
-                        date__gte=check_in_date,
-                        date__lt=check_out_date
-                    )
-                    
-                    if availabilities.count() != days_count:
-                        raise ValueError(f"Không có đủ dữ liệu phòng trống cho loại phòng {room_type.name} trong khoảng thời gian này.")
-
-                    room_total_price = 0
-                    for day_avail in availabilities:
-                        if day_avail.available_rooms < qty:
-                            raise ValueError(f"Không đủ phòng trống cho loại phòng {room_type.name} vào ngày {day_avail.date}.")
-                        
-                        # Optimistic Locking update
-                        updated = RoomAvailability.objects.filter(
-                            id=day_avail.id,
-                            version=day_avail.version,
-                            available_rooms__gte=qty
-                        ).update(
-                            available_rooms=F('available_rooms') - qty,
-                            version=F('version') + 1
-                        )
-                        if updated == 0:
-                            raise ValueError(f"Race Condition: Phòng {room_type.name} vào ngày {day_avail.date} vừa được khách khác đặt. Vui lòng thử lại!")
-                        
-                        room_total_price += day_avail.price * qty
-
-                    subtotal += room_total_price
-                    nights = max(1, days_count)
-                    room_objects_to_create.append({
-                        'room_type': room_type,
-                        'room_type_name': room_type.name,
-                        'quantity': qty,
-                        'price': round(room_total_price / (nights * qty)) if (nights * qty) > 0 else room_type.base_price
-                    })
-                except RoomType.DoesNotExist:
-                    pass
-        else:
-            raise ValueError("Vui lòng chọn loại phòng cụ thể (room_selections).")
-
-        price = self.calculate_price(
-            subtotal=subtotal,
-            check_in=payload['check_in'],
-            check_out=payload['check_out'],
-        )
-
-        # Determine group booking (>= 10 rooms)
-        total_rooms_booked = 0
-        if room_selections:
-            total_rooms_booked = sum(int(s['quantity']) for s in room_selections)
-        else:
-            total_rooms_booked = int(payload['guests']['rooms'])
-        
-        is_group_booking = total_rooms_booked >= 10
-
-        # Calculate deposit and cancellation deadline
-        deposit_amount = int(price['total'] * (hotel.get('deposit_percentage', 0) / 100))
-        cancellation_deadline = None
-        if hotel.get('cancellation_free_days', 0) > 0:
-            cancellation_deadline = check_in_date - timedelta(days=hotel.get('cancellation_free_days', 0))
-
-        booking = Booking.objects.create(
-            user=user if user and user.is_authenticated else None,
-            booking_id=self._generate_booking_id(),
-            hotel_id=hotel['id'],
-            hotel_name=hotel['name'],
-            hotel_thumbnail=hotel.get('thumbnail', ''),
-            check_in=payload['check_in'],
-            check_out=payload['check_out'],
-            guests=payload['guests'],
-            customer=payload['customer'],
-            payment=payload['payment'],
-            status='pending',
-            currency=price['currency'],
-            total=price['total'],
-            price=price,
-            deposit_amount=deposit_amount,
-            is_deposit_paid=False,
-            cancellation_deadline=cancellation_deadline,
-            is_refundable=hotel_model.is_refundable,
-            is_group_booking=is_group_booking,
-        )
-
-        for room_data in room_objects_to_create:
-            BookingRoom.objects.create(
-                booking=booking,
-                room_type=room_data['room_type'],
-                room_type_name=room_data['room_type_name'],
-                quantity=room_data['quantity'],
-                price=room_data['price']
-            )
-
-        event_context = BookingEventContext(
-            event_name='booking.created',
-            payload={
-                'booking_id': booking.booking_id,
-                'status': booking.status,
-                'hotel_id': booking.hotel_id,
-                'hotel_name': booking.hotel_name,
-                'check_in': booking.check_in,
-                'check_out': booking.check_out,
-                'guests': booking.guests,
-                'customer_email': booking.customer.get('email', ''),
-                'price': booking.price,
-                'deposit_amount': booking.deposit_amount,
-                'is_group_booking': booking.is_group_booking,
-                'is_guest': user is None or not user.is_authenticated,
-                'rooms': [
-                    {
-                        'room_type_name': r['room_type_name'],
-                        'quantity': r['quantity'],
-                        'price': r['price']
-                    } for r in room_objects_to_create
-                ],
-                'created_at': booking.created_at.isoformat(),
-            },
-        )
-        event_context = self.booking_events.notify(event_context)
-
-        return BookingCreationResult(
-            booking=booking,
-            payload=event_context.payload,
-        )
-
-    def list_user_bookings(self, user) -> list[dict]:
-        return [booking.to_summary() for booking in Booking.objects.filter(user=user).prefetch_related('rooms').order_by('-created_at')]
-
-    def get_booking(self, booking_id: str, user) -> dict | None:
-        booking = Booking.objects.filter(booking_id=booking_id, user=user).first()
+    def get_booking(self, booking_id, user):
+        booking = Booking.objects.filter(booking_id=booking_id, user=user).prefetch_related('rooms', 'review').first()
         return booking.to_summary() if booking else None
 
-    def get_guest_booking(self, booking_id: str, contact_info: str) -> dict | None:
-        booking = Booking.objects.filter(booking_id=booking_id).first()
-        if not booking:
-            return None
-        
-        customer_email = booking.customer.get('email', '')
-        customer_phone = booking.customer.get('phone', '')
-        
-        # User explicitly requested to allow matching BOTH email and phone
-        if contact_info.lower() == customer_email.lower() or contact_info == customer_phone:
+    def get_guest_booking(self, booking_id, contact):
+        booking = Booking.objects.filter(booking_id=booking_id, user__isnull=True).prefetch_related('rooms', 'review').first()
+        if booking and (compare_digest(contact.lower().encode(), booking.customer.get('email', '').lower().encode())
+                        or compare_digest(contact.encode(), booking.customer.get('phone', '').encode())):
             return booking.to_summary()
-            
         return None
 
-    def _parse_date(self, value: str) -> datetime:
-        return datetime.strptime(value, '%Y-%m-%d')
-
-    def _generate_booking_id(self) -> str:
-        return f'BK-{uuid4().hex[:10].upper()}'
-
     @transaction.atomic
-    def cancel_booking(self, booking_id: str, user) -> dict:
+    def create_review(self, booking_id, payload, user):
+        self._require_user(user)
+        rating = validation.integer(payload.get('rating'), 'rating', maximum=5)
+        content = validation.text(payload.get('content', ''), 'content', maximum=2000)
         booking = Booking.objects.filter(booking_id=booking_id, user=user).first()
-        if not booking:
-            raise ValueError('Booking not found.')
-        
-        if booking.status == 'cancelled':
-            raise ValueError('Booking is already cancelled.')
-            
-        cancellation_fee = 0
-        if not booking.is_refundable:
-            cancellation_fee = booking.total
-        elif booking.cancellation_deadline:
-            if now() > booking.cancellation_deadline:
-                cancellation_fee = booking.deposit_amount
-        elif booking.check_in:
-            check_in_dt = self._parse_date(booking.check_in).replace(tzinfo=now().tzinfo) if self._parse_date(booking.check_in).tzinfo is None else self._parse_date(booking.check_in)
-            if now() > check_in_dt:
-                cancellation_fee = booking.deposit_amount
-                
-        booking.status = 'cancelled'
-        booking.cancellation_fee = cancellation_fee
-        booking.save(update_fields=['status', 'cancellation_fee'])
-        
-        return booking.to_summary()
+        if booking is None or booking.hotel_id is None:
+            raise BookingError('Không tìm thấy đơn đặt phòng.', status=404)
+        hotel = Hotel.objects.select_for_update().filter(pk=booking.hotel_id).first()
+        if hotel is None:
+            raise BookingError('Không tìm thấy khách sạn.', status=404)
+        booking = Booking.objects.select_for_update().get(pk=booking.pk)
+        if booking.status != Booking.STATUS_COMPLETED:
+            raise BookingError('Chỉ có thể đánh giá sau khi hoàn tất lưu trú.', code='review_not_allowed', status=409)
+        if Review.objects.filter(booking=booking).exists():
+            raise BookingError('Đơn đặt phòng này đã được đánh giá.', code='review_exists', status=409)
+
+        profile_name = Profile.objects.filter(user=user).values_list('full_name', flat=True).first()
+        review = Review.objects.create(
+            hotel=hotel,
+            booking=booking,
+            customer_name=profile_name or booking.customer.get('first_name', '') or user.email,
+            rating=rating,
+            content=content,
+        )
+        aggregate = Review.objects.filter(hotel=hotel).aggregate(average=Avg('rating'), total=Count('id'))
+        hotel.rating = round(float(aggregate['average'] or 0), 2)
+        hotel.reviews_count = aggregate['total'] or 0
+        hotel.save(update_fields=['rating', 'reviews_count', 'updated_at'])
+        return {
+            'id': review.id,
+            'rating': review.rating,
+            'content': review.content,
+            'reply': review.reply,
+            'status': review.status,
+            'created_at': review.created_at.isoformat(),
+        }
+
+    def cancel_booking(self, booking_id, user):
+        return self.transition(booking_id, user, Booking.STATUS_CANCELLED, customer_action=True)
 
     @transaction.atomic
-    def create_room_hold(self, payload: dict) -> dict:
-        hotel_id = payload.get('hotel_id')
-        session_id = payload.get('session_id')
-        
-        if not hotel_id or not session_id:
-            raise ValueError('Missing hotel_id or session_id')
-
-        hotel = Hotel.objects.filter(id=hotel_id).first()
-        if not hotel:
-            raise ValueError('Hotel not found.')
-
-        total_rooms = 0
-        from app.services.hotel_service import HotelService
-        hotel_svc = HotelService()
-
-        check_in_date = self._parse_date(payload.get('check_in')).date()
-        check_out_date = self._parse_date(payload.get('check_out')).date()
-
-        RoomHold.objects.filter(session_id=session_id, hotel=hotel).delete()
-
-        if payload.get('room_selections'):
-            for selection in payload['room_selections']:
-                try:
-                    room_type = RoomType.objects.get(id=selection['room_type_id'], hotel_id=hotel_id)
-                    qty = int(selection['quantity'])
-                    if qty <= 0:
-                        continue
-                    
-                    availability = hotel_svc.get_hotel_availability(hotel_id, room_type_id=room_type.id, start_date=check_in_date, end_date=check_out_date)
-                    
-                    c_date = check_in_date
-                    while c_date < check_out_date:
-                        date_str = c_date.isoformat()
-                        day_avail = next((item for item in availability if item["date"] == date_str), None)
-                        if not day_avail or day_avail['available_rooms'] < qty:
-                            raise ValueError(f"Không đủ phòng trống cho loại phòng {room_type.name} vào ngày {date_str}.")
-                        c_date += timedelta(days=1)
-                        
-                    RoomHold.objects.create(
-                        session_id=session_id,
-                        hotel=hotel,
-                        room_type=room_type,
-                        hold_id=uuid4().hex,
-                        check_in=payload.get('check_in'),
-                        check_out=payload.get('check_out'),
-                        rooms=qty,
-                        expires_at=now() + timedelta(minutes=10),
-                        is_active=True
-                    )
-                except RoomType.DoesNotExist:
-                    pass
+    def transition(self, booking_id, actor, new_status, *, reason='', customer_action=False):
+        self._require_user(actor)
+        booking = Booking.objects.filter(booking_id=booking_id).first()
+        if booking is None or booking.hotel_id is None:
+            raise BookingError('Không tìm thấy đơn đặt phòng.', status=404)
+        hotel = self.inventory.lock_hotel(booking.hotel_id, approved=False)
+        booking = Booking.objects.select_for_update().get(pk=booking.pk)
+        if customer_action:
+            if booking.user_id != actor.id:
+                raise BookingError('Không tìm thấy đơn đặt phòng.', status=404)
+            if new_status != Booking.STATUS_CANCELLED:
+                raise BookingError('Thao tác không hợp lệ.', status=403)
+            check_in = timezone.make_aware(datetime.combine(datetime.strptime(booking.check_in, '%Y-%m-%d').date(), time.min))
+            if timezone.now() >= check_in:
+                raise BookingError('Đã qua thời hạn hủy trực tuyến. Vui lòng liên hệ khách sạn.', code='cancellation_closed', status=409)
         else:
-            raise ValueError("Vui lòng chọn loại phòng cụ thể (room_selections) để giữ chỗ.")
-
-        return {
-            'session_id': session_id,
-            'expires_at': (now() + timedelta(minutes=10)).isoformat()
-        }
+            is_admin = actor.is_superuser or Profile.objects.filter(user=actor, role=Profile.ROLE_ADMIN).exists()
+            if hotel.owner_id != actor.id and not is_admin:
+                raise BookingError('Không tìm thấy đơn đặt phòng.', status=404)
+        if new_status == booking.status:
+            return booking.to_summary()
+        transitions = {Booking.STATUS_PENDING: {Booking.STATUS_CONFIRMED, Booking.STATUS_CANCELLED},
+            Booking.STATUS_CONFIRMED: {Booking.STATUS_COMPLETED, Booking.STATUS_CANCELLED, Booking.STATUS_NO_SHOW, Booking.STATUS_RELOCATED}}
+        if not isinstance(new_status, str) or new_status not in transitions.get(booking.status, set()):
+            raise BookingError('Không thể chuyển đơn sang trạng thái này.', code='invalid_status_transition', status=409)
+        if new_status == Booking.STATUS_COMPLETED and booking.check_out > timezone.localdate().isoformat():
+            raise BookingError('Chỉ hoàn tất đơn từ ngày trả phòng.', code='stay_not_completed', status=409)
+        if new_status == Booking.STATUS_NO_SHOW and booking.check_in > timezone.localdate().isoformat():
+            raise BookingError('Chỉ đánh dấu không đến từ ngày nhận phòng.', status=409)
+        reason = validation.text(reason, 'reason', maximum=500, required=False)
+        previous = booking.status
+        if booking.quote_id is None and new_status in {Booking.STATUS_CANCELLED, Booking.STATUS_NO_SHOW, Booking.STATUS_RELOCATED}:
+            # The previous release stored remaining inventory directly. Restore
+            # only those legacy rows; gross-allocation rows derive reservations.
+            for line in booking.rooms.exclude(room_type_id=None):
+                RoomAvailability.objects.filter(room_type_id=line.room_type_id, total_rooms__isnull=True,
+                    date__gte=booking.check_in, date__lt=booking.check_out).update(available_rooms=F('available_rooms') + line.quantity)
+        booking.status = new_status
+        if new_status == Booking.STATUS_CANCELLED:
+            booking.cancellation_fee = (booking.total if not booking.is_refundable else booking.deposit_amount
+                if booking.cancellation_deadline and timezone.now() > booking.cancellation_deadline else 0)
+        booking.save(update_fields=['status', 'cancellation_fee', 'updated_at'])
+        history = BookingStatusHistory.objects.create(booking=booking, actor=actor, from_status=previous, to_status=new_status, reason=reason)
+        EmailService.queue_booking_notification(booking, history)
+        return booking.to_summary()

@@ -3,6 +3,6 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "dev": ".venv\\Scripts\\python manage.py runserver"
+    "dev": "node ../scripts/backend.mjs runserver 127.0.0.1:8000"
   }
 }

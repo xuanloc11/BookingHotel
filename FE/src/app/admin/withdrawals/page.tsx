@@ -7,6 +7,7 @@ import toast from "react-hot-toast";
 export default function AdminWithdrawals() {
   const [withdrawals, setWithdrawals] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [payoutsEnabled, setPayoutsEnabled] = useState(false);
 
   useEffect(() => {
     fetchWithdrawals();
@@ -17,6 +18,7 @@ export default function AdminWithdrawals() {
     getAdminWithdrawals()
       .then((res) => {
         setWithdrawals(res.withdrawals || []);
+        setPayoutsEnabled(res.payouts_enabled === true);
       })
       .catch((err) => console.error(err))
       .finally(() => setLoading(false));
@@ -115,7 +117,7 @@ export default function AdminWithdrawals() {
                             </span>
                           </td>
                           <td className="text-end">
-                            {w.status === 'pending' && (
+                            {payoutsEnabled && w.status === 'pending' && (
                               <div className="d-flex justify-content-end gap-1">
                                 <button className="btn btn-sm btn-success" onClick={() => handleApprove(w.id)}>
                                   <i className="ri-check-line"></i> Duyệt

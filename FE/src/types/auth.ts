@@ -22,15 +22,11 @@ export interface ResetPasswordConfirmRequest {
   new_password: string;
 }
 
-export interface AuthTokens {
-  access: string;
-  refresh?: string;
-}
-
 export interface AuthResponse {
   user: UserProfile;
-  tokens: AuthTokens;
 }
+
+export interface RegisterResponse { message: string }
 
 export interface ForgotPasswordResponse {
   detail: string;

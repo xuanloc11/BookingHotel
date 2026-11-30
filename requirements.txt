@@ -1,6 +1,4 @@
-Django
-gunicorn
-psycopg2-binary
-python-dotenv
-django-cors-headers
-resend
+Django==5.2.19
+gunicorn==27.0.1; sys_platform != 'win32'
+psycopg[binary]==3.3.9
+resend==2.56.2

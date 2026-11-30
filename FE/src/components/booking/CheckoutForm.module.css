@@ -1,0 +1,11 @@
+.checkout { overflow-wrap: anywhere; }
+.panel { min-width: 0; padding: 1rem; }
+.panel input:not([type="checkbox"]) { min-height: 2.75rem; }
+.photo { height: auto; object-fit: cover; }
+.details { margin-block: 1rem; }
+.details > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; margin-bottom: .75rem; }
+.details dt { font-weight: 400; }
+.details dd { margin: 0; max-width: 100%; text-align: end; }
+.acceptance { min-height: 2.75rem; padding-block: .5rem; cursor: pointer; }
+.checkout :global(.text-danger), .checkout :global(.invalid-feedback) { color: var(--bs-danger) !important; }
+@media (min-width: 768px) { .panel { padding: 2rem; } }

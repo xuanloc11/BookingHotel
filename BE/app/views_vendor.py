@@ -1,15 +1,21 @@
 import json
+from functools import wraps
 from datetime import datetime, timedelta
 
 from django.http import HttpRequest, JsonResponse
-from django.views.decorators.csrf import csrf_exempt
+from django.db import transaction
+from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 from django.shortcuts import get_object_or_404
 from django.db.models import Sum, Count, Q
 from django.db.models.functions import TruncMonth, TruncDay
 
 from app.models import Profile, Hotel, RoomType, Booking, Review, Promotion, Transaction, VendorSetting
-from app.views import _get_authenticated_user, _json_error, _parse_json_body
+from app.views import _get_authenticated_user, _json_error, _parse_json_body, api_errors
+from app.services.booking_service import BookingService
+from app.services.inventory_service import InventoryService
+from app.services.booking_validation import integer, text
+from app.services.errors import BookingError
 
 
 def _is_vendor(user) -> bool:
@@ -22,6 +28,8 @@ def _is_vendor(user) -> bool:
 
 
 def vendor_required(view_func):
+    @wraps(view_func)
+    @api_errors
     def wrapper(request: HttpRequest, *args, **kwargs):
         user = _get_authenticated_user(request)
         if not user or not _is_vendor(user):
@@ -231,10 +239,10 @@ def manage_rooms(request, user):
     # POST to create new room
     room = RoomType.objects.create(
         hotel=hotel,
-        name=payload.get('name', 'New Room'),
-        base_price=payload.get('price', 0),
-        capacity=payload.get('capacity', 2),
-        total_rooms=payload.get('available_rooms', 1),
+        name=text(payload.get('name', ''), 'name', maximum=255),
+        base_price=integer(payload.get('price'), 'price'),
+        capacity=integer(payload.get('capacity', 2), 'capacity', maximum=24),
+        total_rooms=integer(payload.get('available_rooms', 1), 'available_rooms', minimum=0, maximum=10000),
         features=payload.get('features', [])
     )
     return JsonResponse({'message': 'Room created.', 'id': room.id})
@@ -247,23 +255,29 @@ def manage_room_detail(request, user, room_id: int):
     if not hotel:
         return _json_error('Hotel not found.', status=404)
         
-    room = get_object_or_404(RoomType, id=room_id, hotel=hotel)
-    
-    if request.method == 'DELETE':
-        room.delete()
-        return JsonResponse({'message': 'Room deleted.'})
-        
-    try:
+    with transaction.atomic():
+        InventoryService().lock_hotel(hotel.id, approved=False)
+        room = get_object_or_404(RoomType, id=room_id, hotel=hotel)
+        if request.method == 'DELETE':
+            if room.hold_lines.exists() or room.bookingroom_set.exists():
+                raise BookingError('Loại phòng đã có lịch sử giữ/đặt. Hãy khóa bán trên lịch tồn phòng.', status=409)
+            room.delete()
+            return JsonResponse({'message': 'Room deleted.'})
         payload = _parse_json_body(request)
-    except ValueError as e:
-        return _json_error(str(e))
-        
-    room.name = payload.get('name', room.name)
-    room.base_price = payload.get('price', room.base_price)
-    room.capacity = payload.get('capacity', room.capacity)
-    room.total_rooms = payload.get('available_rooms', room.total_rooms)
-    room.features = payload.get('features', room.features)
-    room.save()
+        available = integer(payload.get('available_rooms', room.total_rooms), 'available_rooms', minimum=0, maximum=10000)
+        if available < room.total_rooms:
+            days = InventoryService().calendar(hotel, timezone.localdate(), timezone.localdate() + timedelta(days=396))[room.id]
+            if any(day['occupied_rooms'] > available for day in days):
+                raise BookingError('Không thể giảm số phòng xuống dưới số đang giữ/đã đặt.', status=409)
+        room.name = text(payload.get('name', room.name), 'name', maximum=255)
+        room.base_price = integer(payload.get('price', room.base_price), 'price')
+        room.capacity = integer(payload.get('capacity', room.capacity), 'capacity', maximum=24)
+        room.total_rooms = available
+        features = payload.get('features', room.features)
+        if not isinstance(features, list) or any(not isinstance(item, str) for item in features):
+            raise BookingError('Tiện nghi phòng phải là danh sách chuỗi.')
+        room.features = features
+        room.save()
     
     return JsonResponse({'message': 'Room updated.'})
 
@@ -275,7 +289,7 @@ def list_bookings(request, user):
     if not hotel:
         return JsonResponse({'bookings': []})
         
-    bookings = Booking.objects.filter(hotel=hotel).prefetch_related('rooms').order_by('-created_at')
+    bookings = Booking.objects.filter(hotel=hotel).prefetch_related('rooms', 'review').order_by('-created_at')
     return JsonResponse({'bookings': [b.to_summary() for b in bookings]})
 
 
@@ -286,39 +300,30 @@ def update_booking_status(request, user, booking_id: str):
     if not hotel:
         return _json_error('Hotel not found.', status=404)
         
-    booking = get_object_or_404(Booking, booking_id=booking_id, hotel=hotel)
-    
-    try:
-        payload = _parse_json_body(request)
-    except ValueError as e:
-        return _json_error(str(e))
-        
-    new_status = payload.get('status')
-    if new_status not in dict(Booking.STATUS_CHOICES):
-        return _json_error('Invalid status.', status=400)
-        
-    if new_status == Booking.STATUS_COMPLETED and booking.status != Booking.STATUS_COMPLETED:
-        from app.models import Transaction
-        
-        commission_fee = int(booking.total * 0.15)
-        net_amount = booking.total - commission_fee
-        
-        if not Transaction.objects.filter(hotel=hotel, transaction_id=booking.booking_id).exists():
-            Transaction.objects.create(
-                hotel=hotel,
-                transaction_id=booking.booking_id,
-                type=Transaction.TYPE_REVENUE,
-                amount=booking.total,
-                commission_fee=commission_fee,
-                net_amount=net_amount,
-                description=f"Doanh thu từ đặt phòng {booking.booking_id}",
-                status=Transaction.STATUS_COMPLETED
-            )
+    get_object_or_404(Booking, booking_id=booking_id, hotel=hotel)
+    payload = _parse_json_body(request)
+    result = BookingService().transition(booking_id, user, payload.get('status'), reason=payload.get('reason', ''))
+    return JsonResponse({'message': 'Booking status updated.', 'status': result['status']})
 
-    booking.status = new_status
-    booking.save()
-    
-    return JsonResponse({'message': 'Booking status updated.', 'status': booking.status})
+
+@require_http_methods(['GET', 'PUT'])
+@vendor_required
+def manage_inventory(request, user):
+    hotel = getattr(user, 'owned_hotel', None)
+    if hotel is None:
+        raise BookingError('Không tìm thấy khách sạn.', status=404)
+    inventory = InventoryService()
+    if request.method == 'PUT':
+        return JsonResponse(inventory.update_day(hotel.id, _parse_json_body(request)))
+    from datetime import date
+    try:
+        start = date.fromisoformat(request.GET.get('start', timezone.localdate().isoformat()))
+        days = int(request.GET.get('days', 30))
+    except (ValueError, TypeError):
+        raise BookingError('Khoảng ngày không hợp lệ.') from None
+    if not 1 <= days <= 90 or not timezone.localdate() <= start <= timezone.localdate() + timedelta(days=365):
+        raise BookingError('Chọn lịch từ 1 đến 90 ngày, trong 365 ngày tới.')
+    return JsonResponse({'rooms': inventory.calendar(hotel, start, start + timedelta(days=days))})
 
 
 # --- EXTRANET FEATURES ---
@@ -419,23 +424,16 @@ def delete_promotion(request, user, promo_id: int):
 def get_finance(request, user):
     hotel = getattr(user, 'owned_hotel', None)
     if not hotel:
-        return JsonResponse({'balance': 0, 'total_revenue': 0, 'transactions': []})
-        
-    from app.models import Booking, WithdrawalRequest
+        return JsonResponse({'available_balance': 0, 'total_revenue': 0, 'transactions': [], 'payouts_enabled': False, 'collection_method': 'pay_at_hotel'})
     
     total_revenue = Booking.objects.filter(hotel=hotel, status=Booking.STATUS_COMPLETED).aggregate(Sum('total'))['total__sum'] or 0
-    balance = int(total_revenue * 0.85)
     
     transactions = Transaction.objects.filter(hotel=hotel).order_by('-created_at')
     
-    payouts = transactions.filter(type=Transaction.TYPE_PAYOUT).aggregate(Sum('amount'))['amount__sum'] or 0
-    
-    pending_withdrawals = WithdrawalRequest.objects.filter(vendor=user, status=WithdrawalRequest.STATUS_PENDING).aggregate(Sum('amount'))['amount__sum'] or 0
-    
-    available_balance = balance - payouts - pending_withdrawals
-    
     return JsonResponse({
-        'available_balance': available_balance,
+        'available_balance': 0,
+        'payouts_enabled': False,
+        'collection_method': 'pay_at_hotel',
         'total_revenue': total_revenue,
         'transactions': [{
             'id': t.id,
@@ -483,6 +481,8 @@ def manage_settings(request, user):
 @require_http_methods(['GET', 'POST'])
 @vendor_required
 def manage_withdrawals(request, user):
+    if request.method == 'POST':
+        return _json_error('Chức năng chi trả chưa mở. Khách thanh toán trực tiếp tại khách sạn.', status=403, code='payouts_unavailable')
     if request.method == 'GET':
         from app.models import WithdrawalRequest
         withdrawals = WithdrawalRequest.objects.filter(vendor=user).order_by('-created_at')
@@ -496,54 +496,3 @@ def manage_withdrawals(request, user):
             'created_at': w.created_at.isoformat(),
             'processed_at': w.processed_at.isoformat() if w.processed_at else None
         } for w in withdrawals]})
-        
-    if request.method == 'POST':
-        try:
-            payload = _parse_json_body(request)
-        except ValueError as e:
-            return _json_error(str(e))
-            
-        amount = int(payload.get('amount', 0))
-        if amount <= 0:
-            return _json_error('Số tiền rút phải lớn hơn 0.')
-            
-        from django.db import transaction
-        with transaction.atomic():
-            # Lock the VendorSetting row to prevent Race Condition during withdrawal
-            setting = VendorSetting.objects.select_for_update().filter(user=user).first()
-            if not setting or not setting.bank_name or not setting.account_number:
-                return _json_error('Vui lòng cập nhật thông tin tài khoản ngân hàng trước khi rút tiền.', status=400)
-
-            # Tính số dư khả dụng
-            hotel = Hotel.objects.filter(owner=user).first()
-            if not hotel:
-                return _json_error('Bạn chưa có khách sạn nào.', status=400)
-                
-            from app.models import Booking
-            total_revenue = Booking.objects.filter(hotel=hotel, status=Booking.STATUS_COMPLETED).aggregate(Sum('total'))['total__sum'] or 0
-            balance = int(total_revenue * 0.85)
-            
-            transactions = Transaction.objects.filter(hotel=hotel)
-            payouts = transactions.filter(type=Transaction.TYPE_PAYOUT).aggregate(Sum('amount'))['amount__sum'] or 0
-            
-            # Thêm những khoản tiền đang chờ duyệt rút
-            from app.models import WithdrawalRequest
-            pending_withdrawals = WithdrawalRequest.objects.filter(vendor=user, status=WithdrawalRequest.STATUS_PENDING).aggregate(Sum('amount'))['amount__sum'] or 0
-            
-            available_balance = balance - payouts - pending_withdrawals
-            
-            if amount > available_balance:
-                return _json_error(f'Số dư không đủ. Bạn chỉ có thể rút tối đa {available_balance}', status=400)
-                
-            withdrawal = WithdrawalRequest.objects.create(
-                vendor=user,
-                amount=amount,
-                bank_name=setting.bank_name,
-                account_number=setting.account_number,
-                account_name=setting.account_name
-            )
-            
-            return JsonResponse({
-                'message': 'Yêu cầu rút tiền đã được tạo và đang chờ duyệt.',
-                'id': withdrawal.id
-            }, status=201)

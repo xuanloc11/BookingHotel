@@ -14,7 +14,6 @@ import type { UserProfile } from "@/types/user";
 import { fetchCurrentUser } from "@/lib/api/userApi";
 import {
   logout as apiLogout,
-  readStoredAccessToken,
 } from "@/lib/api/authApi";
 
 /* ------------------------------------------------------------------ */
@@ -48,16 +47,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
 
-  /* On mount, attempt to restore the session from the stored token. */
+  /* The browser sends the HttpOnly session cookie; no credential is stored in JS. */
   useEffect(() => {
-    const token = readStoredAccessToken();
-
-    if (!token) {
-      setLoading(false);
-      return;
-    }
-
-    fetchCurrentUser({ authToken: token })
+    fetchCurrentUser()
       .then((profile) => setUser(profile))
       .catch(() => {
         /* Token expired or invalid – silently clear. */

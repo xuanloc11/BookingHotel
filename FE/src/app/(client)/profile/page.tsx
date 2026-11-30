@@ -6,7 +6,8 @@ import Footer from "@/components/layout/Footer";
 import Header from "@/components/layout/Header";
 import AOSWrap from "@/helper/AOSWrap";
 import Preloader from "@/helper/Preloader";
-import { AUTH_ACCESS_TOKEN_COOKIE } from "@/lib/api/authApi";
+import { BackendApiError } from "@/lib/api/backend";
+import type { BookingSummary } from "@/types/booking";
 import { fetchCurrentUser } from "@/lib/api/userApi";
 import { fetchMyBookings } from "@/lib/api/bookingApi";
 import { Suspense } from "react";
@@ -21,26 +22,26 @@ export const metadata: Metadata = {
 
 export default async function ProfilePage() {
   const cookieStore = await cookies();
-  const accessToken = cookieStore.get(AUTH_ACCESS_TOKEN_COOKIE)?.value;
   const sessionId = cookieStore.get("sessionid")?.value;
 
-  if (!accessToken && !sessionId) {
+  if (!sessionId) {
     redirect("/login?next=/profile");
   }
 
-  const authHeaders = !accessToken && sessionId ? { Cookie: `sessionid=${sessionId}` } : undefined;
+  const authHeaders = { Cookie: `sessionid=${sessionId}` };
   let user;
-  let bookings: any[] = [];
+  let bookings: BookingSummary[] = [];
 
   try {
     const [fetchedUser, fetchedBookings] = await Promise.all([
-      fetchCurrentUser({ authToken: accessToken, headers: authHeaders }),
-      fetchMyBookings({ authToken: accessToken, headers: authHeaders }).catch(() => [])
+      fetchCurrentUser({ headers: authHeaders }),
+      fetchMyBookings({ headers: authHeaders })
     ]);
     user = fetchedUser;
     bookings = fetchedBookings;
   } catch (requestError) {
-    redirect("/login?next=/profile");
+    if (requestError instanceof BackendApiError && requestError.status === 401) redirect("/login?next=/profile");
+    throw requestError;
   }
 
   if (!user) {

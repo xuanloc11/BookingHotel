@@ -37,10 +37,6 @@ export default async function BookingSuccessPage({
       <Breadcrumb title='Đặt phòng thành công' titleKey='success.title' sub_title='Xác nhận' subTitleKey='success.subtitle' />
       <BookingSuccessDetails
         bookingId={firstValue(params, "bookingId")}
-        checkIn={firstValue(params, "checkIn")}
-        checkOut={firstValue(params, "checkOut")}
-        hotelName={firstValue(params, "hotelName")}
-        status={firstValue(params, "status")}
         contact={firstValue(params, "contact")}
       />
       <Footer />

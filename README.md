@@ -1,137 +1,120 @@
 # BookingHotel
 
-A full-stack hotel booking platform featuring a robust backend API, a modern frontend interface, a dedicated Vendor Extranet, and a comprehensive System Admin dashboard.
+Ứng dụng đặt phòng với Next.js, React, Django và PostgreSQL. Có khu vực khách hàng, extranet cho chủ khách sạn và admin.
 
-## 🚀 Features
+Phiên bản hiện tại tập trung luồng **thanh toán tại khách sạn**: báo giá theo ngày do backend tính, giữ phòng 10 phút, đặt phòng chống gửi trùng, xác nhận/hủy có lịch sử và email qua hàng đợi lưu trong database. Thanh toán online và chi trả đối tác đang đóng ở cả giao diện và API.
 
-### 🏢 Customer Portal (Frontend)
-- **Browse & Search:** Explore hotels, filter by location, and view detailed hotel/room information.
-- **Booking Flow:** Select rooms, fill out checkout details, and confirm bookings.
-- **Room Hold System:** Session-based temporary room holds to prevent overbooking during checkout.
-- **User Account:** View booking history and profile settings.
-- **Reviews & Ratings:** Leave reviews for completed stays.
+- [Kế hoạch phát triển](docs/DEVELOPMENT_PLAN.md)
+- [Những phần đã triển khai và hướng nâng cấp](docs/IMPLEMENTATION_STATUS.md)
 
-### 💼 Vendor Extranet (`/extranet`)
-- **Dashboard:** Overview of total bookings, revenue, and recent activity.
-- **Hotel & Room Management:** Create and update hotel listings, add room types, and manage inventory.
-- **Booking Management:** View incoming bookings and update their statuses (Confirm, Cancel, etc.).
-- **Finance & Withdrawals:** Track total revenue, view automatically deducted platform commissions (15%), check available balances, and submit bank withdrawal requests.
-- **Review Management:** Reply to customer reviews.
-- **Promotions:** Create and manage discount promotions for your hotel.
+## Chạy trên máy phát triển
 
-### 🛡️ System Admin Panel (`/admin`)
-- **Platform Dashboard:** High-level metrics of platform revenue, total users, and active hotels.
-- **Approval System:** Review and Approve/Reject newly submitted hotel listings from vendors.
-- **Withdrawal Management:** Process and Approve/Reject withdrawal requests from vendors to transfer funds to their bank accounts.
-- **User Management:** Manage all system users, vendors, and roles.
+Yêu cầu Node.js 22 LTS và Python 3.12+; PostgreSQL 14+ cho kiểm thử đồng thời và vận hành. Runtime đã kiểm tra cục bộ gồm Python 3.14 / Django 5.2 LTS. Root `package-lock.json` là lockfile npm duy nhất; `requirements.txt` ở root chứa dependency backend.
 
----
-
-## 💻 Tech Stack
-
-### Frontend (FE)
-- **Framework:** Next.js 15 (App Router)
-- **Language:** TypeScript
-- **Styling:** Bootstrap 5, Custom SCSS/CSS
-- **Libraries:** Recharts (Charts), React-Hot-Toast, GSAP & AOS (Animations), Swiper, Zod (Data Validation)
-- **Features:** Server-Side Rendering (SSR), SEO Optimized, Responsive Design
-
-### Backend (BE)
-- **Framework:** Django (Python 3.8+)
-- **Database:** PostgreSQL
-- **Architecture:** Service-Repository Pattern, Observer Pattern for Event-Driven Notifications
-- **Features:** RESTful API, Token-based Authentication, Transaction Management, Database Migrations
-
----
-
-## 📂 Project Structure
-
-```text
-BookingHotel/
-├── BE/                 # Django Backend Application
-│   ├── app/            # Core Django app (Models, Views, Services)
-│   ├── manage.py       # Django project management script
-│   └── requirements.txt# Python dependencies
-├── FE/                 # Next.js Frontend Application
-│   ├── src/            
-│   │   ├── app/        # Next.js App Router (Admin, Extranet, Customer)
-│   │   ├── components/ # Reusable UI components
-│   │   ├── lib/        # API integrations, Utilities, Validation Schemas
-│   │   └── types/      # TypeScript type definitions
-│   ├── public/         # Static assets, images, icons
-│   └── package.json    # Frontend dependencies
-└── README.md           # This file
+```sh
+npm run setup
 ```
 
----
+Lệnh tạo `BE/.venv`, cài Python/npm dependency và tạo `BE/.env`, `FE/.env.local` nếu chưa có. Secret phát triển được sinh ngẫu nhiên; file môi trường hiện có được giữ nguyên. Lệnh không tự migrate một database đã cấu hình.
 
-## 🛠️ Setup & Installation
+Sửa `BE/.env`, trỏ vào database phát triển riêng:
 
-### Prerequisites
-- [Node.js 20+](https://nodejs.org/) (for Frontend)
-- [Python 3.8+](https://www.python.org/) (for Backend)
-
-### 1. Backend Setup (Django)
-
-Open a terminal and navigate to the `BE` directory:
-```bash
-cd BE
+```dotenv
+APP_ENV=development
+DEBUG=True
+DATABASE_URL=postgresql://USER:PASSWORD@localhost:5432/bookinghotel_dev?sslmode=disable
+FRONTEND_URL=http://localhost:3000
+EMAIL_DELIVERY_BACKEND=console
 ```
 
-Create a virtual environment and activate it:
-```bash
-# Windows
-python -m venv .venv
-.venv\Scripts\activate
-
-# macOS/Linux
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-Install dependencies:
-```bash
-pip install -r requirements.txt
-```
-
-Run Database Migrations:
-```bash
-python manage.py migrate
-```
-
-Start the Backend Server:
-```bash
-python manage.py runserver
-```
-The backend will run at `http://127.0.0.1:8000`.
-
-### 2. Frontend Setup (Next.js)
-
-Open a new terminal and navigate to the `FE` directory:
-```bash
-cd FE
-```
-
-Install Dependencies:
-```bash
-npm install
-```
-
-Set up Environment Variables:
-- Copy `.env.local.example` to `.env.local` (or create one).
-- Update variables to point to your local backend API if needed (`NEXT_PUBLIC_BACKEND_API_BASE_URL=http://127.0.0.1:8000/api`).
-
-Start the Frontend Development Server:
-```bash
+```sh
+npm run migrate
 npm run dev
 ```
-Open your browser and visit: `http://localhost:3000`
 
----
+Frontend: `http://localhost:3000`. API: `http://127.0.0.1:8000/api/`. `npm run dev` chạy cả frontend, API và worker gửi email. Worker console in email phát triển vào terminal; triển khai dùng Resend.
 
-## 📜 Scripts & Utilities
+Nếu chưa có PostgreSQL, bỏ trống `DATABASE_URL` để xem thử bằng SQLite. Các test về khóa/tranh chấp phải chạy trên PostgreSQL.
 
-The `BE` directory contains several utility scripts for managing the application's data:
-- `import_images.py`: Script to import or associate hotel images.
-- `approve_hotels.py`: Admin utility to approve hotels via CLI.
-- `fix_hotels.py` / `fix_stars.py`: Data correction and processing scripts.
+## Dữ liệu demo
+
+Chỉ chạy trên database phát triển/test riêng. Command sẽ đặt lại mật khẩu cho ba tài khoản demo và giữ dữ liệu đặt phòng đã có.
+
+```powershell
+# PowerShell
+$env:DEMO_PASSWORD = "Choose-a-local-demo-password-123!"
+npm run seed:demo
+```
+
+```sh
+# macOS / Linux
+DEMO_PASSWORD='Choose-a-local-demo-password-123!' npm run seed:demo
+```
+
+Tài khoản `demo.customer@example.test`, `demo.vendor@example.test`, `demo.admin@example.test` dùng mật khẩu vừa đặt. Khách sạn demo ở `/hotel/demo-ha-noi/`. Command bị chặn trong staging/production.
+
+## Kiểm tra
+
+```sh
+python scripts/check_python.py
+npm run check:backend
+npm run lint
+npm run typecheck
+npm run build
+```
+
+Backend dùng database test độc lập, không dùng dữ liệu ứng dụng. Đặt `TEST_DATABASE_URL` vào PostgreSQL cục bộ/test mà tài khoản được phép tạo database test:
+
+```powershell
+$env:TEST_DATABASE_URL = "postgresql://USER:PASSWORD@localhost:5432/bookinghotel_test_host?sslmode=disable"
+npm run test:backend
+```
+
+Tên database do test tạo là `test_bookinghotel`; không trỏ biến test vào máy chủ production. Nếu không cấu hình URL test, bộ test chạy SQLite và bỏ qua hai test đồng thời.
+
+Test trình duyệt cần API đang chạy và dữ liệu demo. Dùng cùng `DEMO_PASSWORD` đã seed:
+
+```sh
+npx playwright install chromium
+npm run test:e2e
+```
+
+Chạy lệnh cài browser từ thư mục `FE`. Playwright tự chạy frontend ở `127.0.0.1:3000`; có thể đặt `E2E_BASE_URL` để dùng frontend đang chạy. Test kiểm tra gửi lại sau mất phản hồi, khôi phục khi tải lại trang, giá, khách sạn xác nhận đơn, hủy, trạng thái thật và tràn ngang từ 320px đến 1440px. Các test hủy đơn do mình tạo và giải phóng lượt giữ phòng khi kết thúc để hạn chế ảnh hưởng lần chạy sau.
+
+Để kiểm thử đúng bản production, chạy `npm run build`, dừng frontend đang dùng cổng 3000 rồi chạy:
+
+```powershell
+# PowerShell
+$env:E2E_SERVER_MODE = "production"
+npm run test:e2e
+```
+
+```sh
+# macOS / Linux
+E2E_SERVER_MODE=production npm run test:e2e
+```
+
+Chế độ production dùng `next start` với thư mục `.next` vừa build, không tái sử dụng dev server. Mặc định Playwright vẫn dùng dev server với thư mục riêng `.next-e2e`.
+
+CI trong `.github/workflows/ci.yml` chạy kiểm tra Python, migration, test PostgreSQL, lint, typecheck, build và Playwright trên bản production với database dùng riêng cho CI. Các lỗi `any` thừa kế được ghi số lượng theo file trong `FE/eslint-suppressions.json`; không nới quy tắc lint toàn dự án. Các lỗi mới vượt baseline vẫn làm CI thất bại.
+
+## Hợp đồng API đặt phòng
+
+1. Đăng nhập qua `POST /api/auth/login/`; trình duyệt dùng session cookie `HttpOnly`. Mọi thao tác thay đổi dữ liệu cần CSRF từ `GET /api/csrf/`.
+2. `POST /api/quotes/` với khách sạn, ngày, khách và `room_selections`; trả `quote_id`, giá/chính sách chụp lại và thời hạn.
+3. `POST /api/holds/` với `quote_id`; chỉ tài khoản sở hữu được giữ/dùng phòng. Giá và thời hạn giữ không đổi khi gửi lại cùng báo giá.
+4. `POST /api/bookings/` với `quote_id`, `hold_id`, `idempotency_key`, `customer` và `payment: {"method":"pay_at_hotel","provider":"manual"}`. Gửi lại cùng key/nội dung trả cùng đơn; đổi nội dung với key cũ trả 409.
+5. Đọc đơn qua `/api/bookings/my/`, `/api/bookings/{id}/`; hủy qua `POST /api/bookings/{id}/cancel/` theo chính sách lưu trên đơn. Tra cứu không đăng nhập chỉ phục vụ các đơn khách vãng lai cũ bằng mã đơn + thông tin liên hệ.
+
+Tiền API luôn là VND và trạng thái là mã ổn định (`pending`, `confirmed`...). Frontend chịu trách nhiệm dịch và hiển thị tiền quy đổi. Mức thuế/phí mặc định 10% giữ theo quy tắc backend cũ, cấu hình qua `BOOKING_TAX_RATE`; cần chốt chính sách kinh doanh trước khi mở khách thật.
+
+## Lưu ý khi triển khai bản nâng cấp
+
+- Triển khai frontend và API cùng phiên bản, chạy migration đến `0015` trên staging trước. Có backup trước khi migrate production. Các cột mới bổ sung, không tự chuyển đổi hoặc xóa lịch sử đơn/tiền.
+- Xác thực mới dùng session; token JavaScript cũ không được chấp nhận. Người dùng cần đăng nhập lại sau nâng cấp.
+- `RoomAvailability.total_rooms=NULL` biểu thị dòng tồn cũ đã trừ booking. Service giữ số còn lại này và chỉ trừ thêm đơn mới/hold, tránh trừ hai lần. Khi đối tác lưu lịch mới, họ xác nhận tổng lượng phòng được cấp; server kiểm tra không thấp hơn phòng đang giữ/đặt.
+- Chạy worker `npm run worker` hoặc `python BE/manage.py process_notifications --watch`. Sự kiện được lưu cùng transaction đặt phòng; email lỗi có retry, tối đa 10 lần. Theo dõi các dòng outbox chưa gửi/hết lượt retry. Backend Resend dùng idempotency key để hạn chế email lặp.
+- Dùng `BE/.env.production.example`: bắt buộc secret riêng, PostgreSQL, host/origin cụ thể, HTTPS và Resend. Ứng dụng dừng khởi động nếu thiếu các cấu hình này. Chỉ bật `TRUST_PROXY_HEADERS` khi proxy ghi đè header từ client.
+- `python BE/manage.py check --deploy` kiểm tra cấu hình triển khai thực. HSTS subdomain/preload là lựa chọn cấu hình riêng, chỉ bật khi toàn bộ phạm vi tên miền tương ứng dùng HTTPS.
+- Trên Linux chạy API bằng `gunicorn --chdir BE BE.wsgi:application`; chạy `collectstatic`, cấu hình proxy phục vụ `BE/staticfiles`, HTTPS, backup/restore và giám sát. Kiểm tra `/api/health/` cho tiến trình và `/api/ready/` cho kết nối database.
+- Chưa mở online payment, hoàn tiền hoặc payout trước khi hoàn thiện tích hợp nhà cung cấp, sổ giao dịch và đối soát theo roadmap.

@@ -19,3 +19,11 @@ yarn-error.log*
 .env.local
 .env.*
 !.env*.example
+
+# Local build and test artifacts
+**/*.tsbuildinfo
+**/playwright-report/
+**/test-results/
+.eslintcache
+FE/eslint-results.json
+FE/.next-*/
