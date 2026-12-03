@@ -43,6 +43,8 @@ export function parseHotelSearchParams(
   const rooms = getPositiveNumber(params, "rooms");
   const adults = getPositiveNumber(params, "adults");
   const children = getPositiveNumber(params, "children");
+  const page = getPositiveNumber(params, "page");
+  const pageSize = getPositiveNumber(params, "pageSize");
 
   return {
     location: getFirstValue(params, "location")?.trim() || undefined,
@@ -66,6 +68,11 @@ export function parseHotelSearchParams(
     rooms,
     adults,
     children,
+    page: page !== undefined && page >= 1 ? Math.floor(page) : 1,
+    pageSize:
+      pageSize !== undefined && pageSize >= 1 && pageSize <= 100
+        ? Math.floor(pageSize)
+        : 9,
   };
 }
 

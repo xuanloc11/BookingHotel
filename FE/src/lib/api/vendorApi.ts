@@ -4,6 +4,51 @@ function getAuthOptions(options: BackendFetchOptions = {}) {
   return options;
 }
 
+export type PromotionDiscountType = "percentage" | "fixed";
+
+export interface VendorPromotion {
+  id: number;
+  code: string;
+  name: string;
+  discount_type: PromotionDiscountType;
+  discount_value: number;
+  start_date: string | null;
+  end_date: string | null;
+  usage_count: number;
+  is_active: boolean;
+}
+
+export interface VendorPromotionInput {
+  code: string;
+  name: string;
+  discount_type: PromotionDiscountType;
+  discount_value: number;
+  start_date: string;
+  end_date: string;
+  is_active: boolean;
+}
+
+export async function getVendorPromotions() {
+  return fetchBackendJson<{ promotions: VendorPromotion[] }>(
+    "/vendor/promotions/",
+    getAuthOptions(),
+  );
+}
+
+export async function createVendorPromotion(data: VendorPromotionInput) {
+  return fetchBackendJson<{ message: string; id: number }>(
+    "/vendor/promotions/",
+    getAuthOptions({ method: "POST", body: data }),
+  );
+}
+
+export async function deleteVendorPromotion(promotionId: number) {
+  return fetchBackendJson<{ message: string }>(
+    `/vendor/promotions/${promotionId}/`,
+    getAuthOptions({ method: "DELETE" }),
+  );
+}
+
 export async function getExtranetDashboard(period: string = 'all', startDate?: string, endDate?: string) {
   const params = new URLSearchParams({ period });
   if (startDate) params.append('start_date', startDate);

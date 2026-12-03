@@ -261,6 +261,11 @@ class Promotion(models.Model):
 	is_active = models.BooleanField(default=True)
 	created_at = models.DateTimeField(auto_now_add=True)
 
+	class Meta:
+		constraints = [
+			models.UniqueConstraint(fields=('hotel', 'code'), name='uniq_promotion_hotel_code'),
+		]
+
 	def __str__(self):
 		return f"{self.code} - {self.hotel.name}"
 

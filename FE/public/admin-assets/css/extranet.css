@@ -1,0 +1,68 @@
+.extranet-menu-toggle {
+  border: none;
+  color: var(--tz-topbar-item-color);
+  width: 60px;
+  background-color: transparent;
+  font-size: 24px;
+  cursor: pointer;
+  z-index: 1;
+  position: relative;
+}
+
+.extranet-menu-toggle:focus-visible {
+  outline: 2px solid var(--tz-primary);
+  outline-offset: 2px;
+}
+
+.extranet-account-menu {
+  border: 0;
+  background: transparent;
+  font: inherit;
+}
+
+@media (max-width: 1199.98px) {
+  html,
+  body {
+    overflow-x: hidden;
+  }
+
+  html .wrapper .navbar-custom,
+  html .wrapper .content-page {
+    margin-left: 0 !important;
+  }
+
+  html .wrapper .content-page {
+    overflow-x: clip;
+  }
+
+  html .wrapper .leftside-menu {
+    margin-left: 0;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(-100%);
+    transition: transform 0.25s ease-in-out, opacity 0.25s ease-in-out;
+    visibility: hidden;
+    z-index: 1055;
+  }
+
+  html.sidebar-enable .wrapper .leftside-menu {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translateX(0);
+    visibility: visible;
+  }
+
+  .extranet-sidebar-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1040;
+    border: 0;
+    background: rgb(10 10 10 / 45%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html .wrapper .leftside-menu {
+    transition: none;
+  }
+}

@@ -1,20 +1,21 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 import json
+import unicodedata
 from threading import Barrier
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlparse
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.tokens import default_token_generator
 from django.core import mail
-from django.db import connections, transaction
+from django.db import IntegrityError, connections, transaction
 from django.test import Client, TestCase, TransactionTestCase, skipUnlessDBFeature
 from django.utils import timezone
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 
-from app.models import Booking, BookingQuote, BookingRoom, BookingStatusHistory, Hotel, NotificationOutbox, Profile, Review, RoomAvailability, RoomHold, RoomHoldLine, RoomType, Transaction, WithdrawalRequest
+from app.models import Booking, BookingQuote, BookingRoom, BookingStatusHistory, Hotel, NotificationOutbox, Profile, Promotion, Review, RoomAvailability, RoomHold, RoomHoldLine, RoomType, Transaction, WithdrawalRequest
 from app.services.auth_service import AuthService
 from app.services.booking_service import BookingService
 from app.services.errors import BookingError
@@ -47,6 +48,222 @@ def booking_request(hold, key='request-001'):
     return {'quote_id': hold['quote_id'], 'hold_id': hold['hold_id'], 'idempotency_key': key,
             'customer': {'first_name': 'An', 'last_name': 'Nguyễn', 'email': 'guest@example.com', 'phone': '0901234567',
                          'country': 'Việt Nam', 'special_requests': ''}, 'payment': {'method': 'pay_at_hotel', 'provider': 'manual'}}
+
+
+class HotelSearchTests(TestCase):
+    def setUp(self):
+        _, _, _, self.hotel, _, _, self.selection = fixtures()
+        Hotel.objects.filter(pk=self.hotel.pk).update(
+            province='Đà Nẵng', address='Bãi biển Mỹ Khê', price_per_night=350000, stars=4,
+            rating=4.2, reviews_count=25, amenities=['WiFi', 'Swimming pool'],
+        )
+        self.hotel.refresh_from_db()
+        self.hotel_b = Hotel.objects.create(
+            name='Khách sạn B', slug='khach-san-b', province='Đà Nẵng', address='Sơn Trà',
+            price_per_night=400000, stars=5, rating=4.8, reviews_count=10, amenities=['WiFi'],
+            status=Hotel.STATUS_APPROVED,
+        )
+        self.hotel_c = Hotel.objects.create(
+            name='Khách sạn C', slug='khach-san-c', province='Đà Nẵng', address='Ngũ Hành Sơn',
+            price_per_night=500000, stars=4, rating=4.0, reviews_count=7, amenities=['WiFi', 'Pool'],
+            status=Hotel.STATUS_APPROVED,
+        )
+        Hotel.objects.create(
+            name='Khách sạn chờ duyệt', slug='khach-san-cho-duyet', province='Đà Nẵng', address='Hải Châu',
+            price_per_night=300000, stars=5, rating=5.0, reviews_count=2, amenities=['WiFi'],
+            status=Hotel.STATUS_PENDING,
+        )
+
+    def test_hotel_search_filters_sorts_and_paginates(self):
+        response = self.client.get('/api/hotels/', {
+            'location': 'Đà Nẵng', 'priceMin': 350000, 'priceMax': 500000, 'stars': 4,
+            'starRating': 4, 'sortBy': 'price_asc', 'page': 1, 'pageSize': 2,
+        })
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual([hotel['id'] for hotel in payload['results']], [self.hotel.id, self.hotel_b.id])
+        self.assertEqual(payload['pagination'], {'page': 1, 'page_size': 2, 'total': 3, 'total_pages': 2})
+        self.assertEqual(payload['amenities'], ['Pool', 'Swimming pool', 'WiFi'])
+
+        second_page = self.client.get('/api/hotels/', {
+            'location': 'Đà Nẵng', 'priceMin': 350000, 'priceMax': 500000, 'stars': 4,
+            'starRating': 4, 'sortBy': 'price_asc', 'page': 2, 'pageSize': 2,
+        }).json()
+        self.assertEqual([hotel['id'] for hotel in second_page['results']], [self.hotel_c.id])
+
+    def test_amenity_search_keeps_case_insensitive_partial_matching(self):
+        response = self.client.get('/api/hotels/', {'amenities': 'pool', 'sortBy': 'price_asc'})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([hotel['id'] for hotel in response.json()['results']], [self.hotel.id, self.hotel_c.id])
+        self.assertEqual(response.json()['amenities'], ['Pool', 'Swimming pool', 'WiFi'])
+
+        empty_search = self.client.get('/api/hotels/', {'location': 'Không có khách sạn'}).json()
+        self.assertEqual(empty_search['results'], [])
+        self.assertEqual(empty_search['amenities'], ['Pool', 'Swimming pool', 'WiFi'])
+
+    def test_location_search_matches_combined_province_and_address(self):
+        response = self.client.get('/api/hotels/', {'location': 'Đà Nẵng Sơn Trà'})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([hotel['id'] for hotel in response.json()['results']], [self.hotel_b.id])
+
+    def test_vietnamese_location_and_amenity_search_ignores_case_on_sqlite(self):
+        Hotel.objects.filter(pk=self.hotel_b.pk).update(amenities=['Bể bơi', 'WiFi'])
+        response = self.client.get('/api/hotels/', {
+            'location': 'đà nẵng sơn trà', 'amenities': 'BỂ BƠI', 'page': 1, 'pageSize': 1,
+        })
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual([hotel['id'] for hotel in payload['results']], [self.hotel_b.id])
+        self.assertEqual(payload['pagination'], {'page': 1, 'page_size': 1, 'total': 1, 'total_pages': 1})
+
+    def test_vietnamese_location_search_matches_canonically_equivalent_text(self):
+        response = self.client.get('/api/hotels/', {
+            'location': unicodedata.normalize('NFD', 'Đà Nẵng Sơn Trà'),
+        })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([hotel['id'] for hotel in response.json()['results']], [self.hotel_b.id])
+
+    def test_vietnamese_location_matching_precedes_availability_pagination(self):
+        Hotel.objects.create(
+            name='Khách sạn không có tồn kho', slug='khach-san-khong-ton-kho',
+            province='Đà Nẵng', address='Sơn Trà', price_per_night=300000,
+            stars=4, rating=4.9, reviews_count=30, amenities=['WiFi'],
+            status=Hotel.STATUS_APPROVED,
+        )
+        response = self.client.get('/api/hotels/', {
+            'location': 'đà nẵng', 'checkIn': self.selection['check_in'],
+            'checkOut': self.selection['check_out'], 'rooms': 1, 'page': 1, 'pageSize': 1,
+        })
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual([hotel['id'] for hotel in payload['results']], [self.hotel.id])
+        self.assertEqual(payload['pagination']['total'], 1)
+
+    def test_availability_is_applied_before_pagination_total(self):
+        Hotel.objects.create(
+            name='Khách sạn chưa có tồn', slug='khach-san-chua-co-ton', province='Đà Nẵng',
+            address='Hải Châu', price_per_night=250000, stars=4, rating=4.3,
+            status=Hotel.STATUS_APPROVED,
+        )
+        start = self.selection['check_in']
+        end = self.selection['check_out']
+
+        response = self.client.get('/api/hotels/', {
+            'checkIn': start, 'checkOut': end, 'rooms': 1, 'page': 1, 'pageSize': 1,
+        })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([hotel['id'] for hotel in response.json()['results']], [self.hotel.id])
+        self.assertEqual(response.json()['pagination']['total'], 1)
+        self.assertEqual(response.json()['amenities'], ['Pool', 'Swimming pool', 'WiFi'])
+
+    def test_invalid_page_parameters_return_a_client_error(self):
+        for query in ({'page': 0}, {'pageSize': 101}):
+            with self.subTest(query=query):
+                self.assertEqual(self.client.get('/api/hotels/', query).status_code, 400)
+
+
+class VendorPromotionTests(TestCase):
+    def setUp(self):
+        _, _, self.vendor, self.hotel, _, _, _ = fixtures()
+        self.client.force_login(self.vendor)
+        start_date = timezone.localdate() + timedelta(days=1)
+        self.payload = {
+            'code': 'summer-20',
+            'name': 'Ưu đãi mùa hè',
+            'discount_type': 'percentage',
+            'discount_value': 20,
+            'start_date': start_date.isoformat(),
+            'end_date': (start_date + timedelta(days=14)).isoformat(),
+            'is_active': True,
+        }
+
+    def post_promotion(self, payload=None):
+        return self.client.post('/api/vendor/promotions/', json.dumps(payload or self.payload),
+                                content_type='application/json')
+
+    def test_vendor_can_create_list_and_delete_promotion(self):
+        created = self.post_promotion({**self.payload, 'code': '  summer-20  '})
+
+        self.assertEqual(created.status_code, 200)
+        promotion_id = created.json()['id']
+        listed = self.client.get('/api/vendor/promotions/').json()['promotions']
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(listed[0]['code'], 'SUMMER-20')
+        self.assertEqual(listed[0]['discount_value'], 20)
+
+        deleted = self.client.delete(f'/api/vendor/promotions/{promotion_id}/')
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(self.client.get('/api/vendor/promotions/').json()['promotions'], [])
+
+    def test_promotion_create_validates_fields_and_duplicate_codes(self):
+        invalid_payloads = [
+            {**self.payload, 'code': 'bad code'},
+            {**self.payload, 'code': 'ßummer20'},
+            {**self.payload, 'name': ' '},
+            {**self.payload, 'discount_type': ['percentage']},
+            {**self.payload, 'discount_value': 101},
+            {**self.payload, 'start_date': '2026-02-30'},
+            {**self.payload, 'end_date': (timezone.localdate() - timedelta(days=1)).isoformat()},
+            {**self.payload, 'is_active': 'false'},
+        ]
+        for payload in invalid_payloads:
+            with self.subTest(payload=payload):
+                self.assertEqual(self.post_promotion(payload).status_code, 400)
+
+        self.assertEqual(self.post_promotion().status_code, 200)
+        duplicate = self.post_promotion({**self.payload, 'code': 'SUMMER-20'})
+        self.assertEqual(duplicate.status_code, 400)
+
+    def test_database_rejects_duplicate_promotion_codes(self):
+        self.assertEqual(self.post_promotion().status_code, 200)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Promotion.objects.create(
+                    hotel=self.hotel,
+                    code='SUMMER-20',
+                    name='Ưu đãi trùng',
+                    discount_type=Promotion.TYPE_PERCENTAGE,
+                    discount_value=10,
+                    start_date=timezone.localdate(),
+                    end_date=timezone.localdate(),
+                )
+
+    def test_integrity_error_from_concurrent_duplicate_is_a_validation_error(self):
+        original_filter = Promotion.objects.filter
+        duplicate_checks = 0
+
+        def simulate_concurrent_winner(*args, **kwargs):
+            nonlocal duplicate_checks
+            if kwargs.get('code__iexact') == 'SUMMER-20':
+                duplicate_checks += 1
+                return Mock(exists=Mock(return_value=duplicate_checks > 1))
+            return original_filter(*args, **kwargs)
+
+        with patch.object(Promotion.objects, 'filter', side_effect=simulate_concurrent_winner):
+            with patch.object(Promotion.objects, 'create', side_effect=IntegrityError):
+                response = self.post_promotion()
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['fields']['code'], 'Hãy chọn một mã khác.')
+
+    def test_vendor_cannot_delete_another_hotels_promotion(self):
+        created = self.post_promotion()
+        promotion_id = created.json()['id']
+        other_vendor = User.objects.create_user(
+            username='another-vendor@example.com', email='another-vendor@example.com', password=PASSWORD)
+        Profile.objects.create(user=other_vendor, full_name='Chủ khách sạn khác', role=Profile.ROLE_VENDOR)
+        Hotel.objects.create(owner=other_vendor, name='Khách sạn khác', slug='khach-san-khac',
+                             address='Đà Nẵng', status=Hotel.STATUS_APPROVED)
+        self.client.force_login(other_vendor)
+        self.assertEqual(self.client.delete(f'/api/vendor/promotions/{promotion_id}/').status_code, 404)
 
 
 class BookingTests(TestCase):

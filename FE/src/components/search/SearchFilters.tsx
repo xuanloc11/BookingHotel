@@ -33,6 +33,7 @@ export default function SearchFilters({ filters, amenities }: SearchFiltersProps
             <input type='hidden' name='adults' value={guestConfig.adults} />
             <input type='hidden' name='children' value={guestConfig.children} />
             <input type='hidden' name='rooms' value={guestConfig.rooms} />
+            <input type='hidden' name='pageSize' value={filters.pageSize ?? 9} />
             
             <div className='col-xl-3 col-lg-12'>
               <label className='tw-text-sm fw-bold text-heading tw-mb-2'>

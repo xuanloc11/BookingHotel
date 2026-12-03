@@ -113,11 +113,15 @@ def hotel_list(request):
         rating = float(request.GET['starRating']) if request.GET.get('starRating') else None
     except ValueError:
         raise BookingError('Bộ lọc đánh giá không hợp lệ.') from None
-    hotels = hotel_service.list_hotels(limit=number('limit'), location=request.GET.get('location'),
+    page = number('page')
+    page_size = number('pageSize')
+    limit = number('limit')
+    hotels = hotel_service.search_hotels(limit=limit, location=request.GET.get('location'),
         price_min=number('priceMin'), price_max=number('priceMax'), star_rating=rating, stars=number('stars'),
         amenities=request.GET.getlist('amenities'), sort_by=request.GET.get('sortBy'),
-        check_in=request.GET.get('checkIn'), check_out=request.GET.get('checkOut'), rooms_needed=number('rooms', 1))
-    return JsonResponse({'results': hotels})
+        check_in=request.GET.get('checkIn'), check_out=request.GET.get('checkOut'), rooms_needed=number('rooms', 1),
+        page=page, page_size=page_size)
+    return JsonResponse(hotels)
 
 
 @require_GET

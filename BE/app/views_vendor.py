@@ -1,9 +1,10 @@
 import json
+import re
 from functools import wraps
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from django.http import HttpRequest, JsonResponse
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 from django.shortcuts import get_object_or_404
@@ -391,21 +392,54 @@ def manage_promotions(request, user):
             'is_active': p.is_active,
         } for p in promotions]})
         
+    payload = _parse_json_body(request)
+    code = text(payload.get('code'), 'code', maximum=50)
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', code):
+        raise BookingError('Mã khuyến mãi không hợp lệ.', fields={'code': 'Chỉ dùng chữ cái, số, dấu gạch ngang hoặc gạch dưới.'})
+    code = code.upper()
+    name = text(payload.get('name'), 'name', maximum=255)
+    discount_type = payload.get('discount_type', Promotion.TYPE_PERCENTAGE)
+    if not isinstance(discount_type, str) or discount_type not in {Promotion.TYPE_PERCENTAGE, Promotion.TYPE_FIXED}:
+        raise BookingError('Loại giảm giá không hợp lệ.', fields={'discount_type': 'Chọn giảm theo phần trăm hoặc số tiền.'})
+    discount_value = integer(payload.get('discount_value'), 'discount_value', minimum=1,
+                              maximum=100 if discount_type == Promotion.TYPE_PERCENTAGE else 1_000_000_000)
+
+    def promotion_date(field):
+        value = payload.get(field)
+        try:
+            parsed = date.fromisoformat(value)
+            if parsed.isoformat() != value:
+                raise ValueError
+            return parsed
+        except (TypeError, ValueError):
+            raise BookingError('Ngày khuyến mãi không hợp lệ.', fields={field: 'Dùng định dạng YYYY-MM-DD.'}) from None
+
+    start_date = promotion_date('start_date')
+    end_date = promotion_date('end_date')
+    if end_date < start_date:
+        raise BookingError('Khoảng thời gian không hợp lệ.', fields={'end_date': 'Ngày kết thúc phải bằng hoặc sau ngày bắt đầu.'})
+    is_active = payload.get('is_active', True)
+    if not isinstance(is_active, bool):
+        raise BookingError('Trạng thái khuyến mãi không hợp lệ.', fields={'is_active': 'Cần giá trị bật hoặc tắt.'})
+    if Promotion.objects.filter(hotel=hotel, code__iexact=code).exists():
+        raise BookingError('Mã khuyến mãi đã tồn tại.', fields={'code': 'Hãy chọn một mã khác.'})
+
     try:
-        payload = _parse_json_body(request)
-    except ValueError as e:
-        return _json_error(str(e))
-        
-    promo = Promotion.objects.create(
-        hotel=hotel,
-        code=payload.get('code', ''),
-        name=payload.get('name', ''),
-        discount_type=payload.get('discount_type', Promotion.TYPE_PERCENTAGE),
-        discount_value=payload.get('discount_value', 0),
-        start_date=payload.get('start_date'),
-        end_date=payload.get('end_date'),
-        is_active=payload.get('is_active', True)
-    )
+        with transaction.atomic():
+            promo = Promotion.objects.create(
+                hotel=hotel,
+                code=code,
+                name=name,
+                discount_type=discount_type,
+                discount_value=discount_value,
+                start_date=start_date,
+                end_date=end_date,
+                is_active=is_active,
+            )
+    except IntegrityError:
+        if Promotion.objects.filter(hotel=hotel, code__iexact=code).exists():
+            raise BookingError('Mã khuyến mãi đã tồn tại.', fields={'code': 'Hãy chọn một mã khác.'}) from None
+        raise
     return JsonResponse({'message': 'Promotion created.', 'id': promo.id})
 
 @require_http_methods(['DELETE'])

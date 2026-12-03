@@ -10,6 +10,9 @@ Triển khai trên `main` sau khi tích hợp 17 commit mới của remote, gi�
 - **Chống đơn lặp:** key duy nhất theo tài khoản và dấu vân tay nội dung; gửi lại sau mất phản hồi nhận lại đơn cũ, kể cả khi quote đã hết hạn. Checkout lưu yêu cầu đang chờ trong sessionStorage để khôi phục khi tải lại.
 - **Tồn phòng tương thích dữ liệu cũ:** tiếp tục dùng `RoomAvailability`. Dòng cũ `total_rooms=NULL` giữ ý nghĩa số phòng còn lại; dòng mới có tổng lượng cấp và số khóa bán. Không tự ghi đè số liệu cũ hoặc trừ cùng booking hai lần.
 - **Extranet:** thêm lịch chỉnh giá/lượng phòng/khóa bán từng ngày trong trang quản lý loại phòng; server chặn hạ tồn xuống dưới lượng đang giữ/đặt. Chặn xóa loại phòng có lịch sử.
+- **Tìm kiếm và phân trang:** backend lọc giá/sao/đánh giá, sắp xếp ổn định và trả tổng số kết quả; khi chọn ngày, kiểm tra tồn trước khi phân trang. Frontend giữ bộ lọc trên liên kết chuyển trang và đặt lại trang khi đổi bộ lọc. Tìm địa điểm/tiện nghi chuẩn hóa Unicode NFC và casefold nhất quán giữa SQLite/PostgreSQL; phần đối chiếu văn bản hiện xử lý bằng Python sau bộ lọc số tại database.
+- **Quản lý khuyến mãi:** đối tác xem, tạo, xóa và lọc mã qua API thật; server kiểm tra mã, mức giảm và khoảng ngày, giới hạn quyền theo khách sạn và bảo vệ mã trùng bằng ràng buộc database. Giao diện bỏ phản hồi tải cũ khi có thay đổi mới và khóa thao tác đang gửi. Mã mới chỉ được quản lý trong extranet, chưa được áp vào báo giá/checkout.
+- **Extranet trên điện thoại:** menu dạng ngăn kéo, nền phủ, đóng bằng Escape, giữ focus trong menu và trả focus về nút mở; nội dung nền tạm ngừng tương tác khi menu mở. Bảng cuộn trong vùng riêng để không kéo ngang toàn trang.
 - **Trạng thái:** khách/vendor/admin dùng chung quy tắc chuyển, lịch sử người thao tác và email; đơn đã hủy/hoàn tất không được khôi phục tùy ý. Hủy giải phóng tồn; không hoàn tất trước ngày trả phòng.
 - **Xác thực:** session cookie HttpOnly; CSRF cho thao tác thay đổi; token trong JavaScript không được chấp nhận; kiểm tra mật khẩu, giới hạn đăng nhập/reset qua database và thu hồi phiên khi đổi mật khẩu. Đổi email phải xác nhận ở địa chỉ mới.
 - **Thông báo:** outbox lưu cùng transaction; worker gửi sau commit, có retry/backoff và idempotency key của Resend. Lỗi nhà cung cấp không rollback đơn hoặc giữ khóa tồn khi gửi mạng.
@@ -26,9 +29,11 @@ Playwright kiểm tra đăng nhập, checkout, mất phản hồi sau khi server
 
 Lint có baseline theo file cho các lỗi `no-explicit-any` thừa kế, không thêm baseline cho code mới. Giữ các quy tắc ở mức error; lỗi tăng thêm làm CI thất bại. Next.js build bỏ bước lint tích hợp để dùng cổng lint CLI riêng hỗ trợ baseline trong CI.
 
+Kiểm tra cục bộ đợt tìm kiếm/khuyến mãi ngày 04/12/2026: 45 test backend, trong đó 2 test đồng thời dành riêng cho PostgreSQL được bỏ qua trên SQLite; 2 test Playwright khuyến mãi qua trên production build, bao phủ phản hồi GET cũ đến sau khi tạo và tạo/xóa chồng nhau. TypeScript, production build và lint đều qua; lint còn 34 cảnh báo kế thừa. Giao diện extranet được kiểm tra ở 320/375/414/768/991/992/1024/1280/1440px, cùng thao tác Tab/Shift+Tab/Escape trong menu.
+
 ## Việc cần làm khi đưa lên môi trường dùng thật
 
-1. Chạy migration `0015` trên staging, kiểm tra số liệu tồn/đơn cũ và backup trước production; triển khai frontend/API cùng phiên bản. Người dùng đăng nhập lại bằng session.
+1. Chạy migration đến `0016` trên staging, kiểm tra số liệu tồn/đơn cũ và backup trước production; triển khai frontend/API cùng phiên bản. Trước migration `0016`, xử lý mã khuyến mãi trùng `(hotel, code)` nếu có trong dữ liệu cũ. Người dùng đăng nhập lại bằng session.
 2. Chốt mức phí, chính sách đặt cọc/hủy và lượng phòng cấp cho nền tảng với từng khách sạn. Các trường đặt cọc mô tả thỏa thuận với khách sạn, không phải bằng chứng nền tảng đã thu tiền.
 3. Cấu hình HTTPS, host/origin, Resend, worker liên tục và theo dõi outbox hết retry. Khả năng gửi email thật còn phụ thuộc API key/domain của đơn vị vận hành.
 4. Xác minh backup/restore, cảnh báo, thời gian hỗ trợ và phản hồi khách sạn trên hạ tầng dự định sử dụng. Các cấu hình/routine này chưa được áp dụng lên máy chủ bên ngoài bởi đợt thay đổi này.
@@ -37,7 +42,7 @@ Lint có baseline theo file cho các lỗi `no-explicit-any` thừa kế, không
 ## Phần tiếp theo của roadmap
 
 - Cổng thanh toán và webhook, hoàn tiền, sổ giao dịch/đối soát, chi trả có chứng từ.
-- Giá/khuyến mãi nâng cao, SEO/sitemap, phân trang/tối ưu tìm kiếm tại database.
+- Áp mã khuyến mãi vào báo giá/checkout, giá nâng cao, SEO/sitemap và tối ưu đối chiếu Unicode tại database khi dữ liệu tăng.
 - Nhiều nhân viên/cơ sở mỗi đối tác, quy trình phản hồi có thời hạn, giám sát/SLO và diễn tập phục hồi trên hạ tầng thật.
 - Chuẩn hóa ngày legacy thành DateField sau khi có báo cáo chất lượng dữ liệu và kế hoạch migration phù hợp.
 

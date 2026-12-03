@@ -32,6 +32,15 @@ export interface HotelDetails extends Hotel {
 
 export interface HotelListResponse {
   results: Hotel[];
+  amenities?: string[];
+  pagination?: HotelPagination | null;
+}
+
+export interface HotelPagination {
+  page: number;
+  page_size: number;
+  total: number;
+  total_pages: number;
 }
 
 export interface HotelAvailabilityDay {
@@ -53,6 +62,8 @@ export interface HotelSearchFilters {
   stars?: number;
   amenities?: string[];
   limit?: number;
+  page?: number;
+  pageSize?: number;
   sortBy?: string;
   checkIn?: string;
   checkOut?: string;

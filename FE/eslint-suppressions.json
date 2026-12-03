@@ -54,11 +54,6 @@
       "count": 10
     }
   },
-  "src/app/extranet/promotions/page.tsx": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
-    }
-  },
   "src/app/extranet/reviews/page.tsx": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1

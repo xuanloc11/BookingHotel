@@ -1,20 +1,30 @@
 "use client";
 
-import { ReactNode, useEffect, useState } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth/AuthContext";
-import { useLanguage } from "@/lib/i18n/LanguageContext";
 import Script from "next/script";
-import { Plus_Jakarta_Sans } from "next/font/google";
 
-const font = Plus_Jakarta_Sans({ subsets: ["latin", "vietnamese"] });
+function getVisibleSidebarFocusableElements() {
+  return Array.from(
+    document.querySelectorAll<HTMLElement>(
+      "#extranet-navigation a[href], #extranet-navigation button:not(:disabled)",
+    ),
+  ).filter(
+    (element) =>
+      element.tabIndex >= 0 &&
+      element.getClientRects().length > 0 &&
+      !element.closest("[inert], [aria-hidden='true']"),
+  );
+}
 
 function useAdminStyles() {
   useEffect(() => {
     const links = [
       "/admin-assets/css/app.min.css",
       "/admin-assets/css/icons.min.css",
+      "/admin-assets/css/extranet.css",
     ];
     const addedLinks: HTMLLinkElement[] = [];
     links.forEach((href) => {
@@ -39,7 +49,11 @@ export default function ExtranetLayout({ children }: { children: ReactNode }) {
   const pathname = usePathname();
 
   const [currency, setCurrency] = useState("VND");
-  const { language, toggleLanguage } = useLanguage();
+  const [isCompactViewport, setIsCompactViewport] = useState(false);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [isSidebarCondensed, setIsSidebarCondensed] = useState(false);
+  const menuToggleRef = useRef<HTMLButtonElement>(null);
+  const wasSidebarOpen = useRef(false);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -69,6 +83,77 @@ export default function ExtranetLayout({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  useEffect(() => {
+    const mediaQuery = window.matchMedia("(max-width: 1199.98px)");
+    const root = document.documentElement;
+    const syncViewport = () => {
+      setIsCompactViewport(mediaQuery.matches);
+      if (!mediaQuery.matches) {
+        root.classList.remove("sidebar-enable");
+        setIsSidebarOpen(false);
+      }
+    };
+
+    syncViewport();
+    mediaQuery.addEventListener("change", syncViewport);
+    return () => {
+      mediaQuery.removeEventListener("change", syncViewport);
+      root.setAttribute("data-sidenav-size", "default");
+      root.classList.remove("sidebar-enable");
+    };
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute(
+      "data-sidenav-size",
+      isCompactViewport ? "full" : isSidebarCondensed ? "condensed" : "default",
+    );
+  }, [isCompactViewport, isSidebarCondensed]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle(
+      "sidebar-enable",
+      isCompactViewport && isSidebarOpen,
+    );
+    return () => document.documentElement.classList.remove("sidebar-enable");
+  }, [isCompactViewport, isSidebarOpen]);
+
+  useEffect(() => {
+    if (!isCompactViewport || !isSidebarOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setIsSidebarOpen(false);
+      if (event.key !== "Tab") return;
+
+      const focusable = getVisibleSidebarFocusableElements();
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (focusable.length && event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (focusable.length && !event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [isCompactViewport, isSidebarOpen]);
+
+  useEffect(() => {
+    if (isSidebarOpen) {
+      const focusable = getVisibleSidebarFocusableElements();
+      const firstNavigationLink = focusable.find((element) => element.matches(".side-nav-link"));
+      (firstNavigationLink || focusable[0])?.focus();
+    } else if (wasSidebarOpen.current) {
+      menuToggleRef.current?.focus();
+    }
+    wasSidebarOpen.current = isSidebarOpen;
+  }, [isSidebarOpen]);
+
+  useEffect(() => {
+    setIsSidebarOpen(false);
+  }, [pathname]);
+
 
   if (loading || !user || (user.role !== "vendor" && user.role !== "admin")) {
     return (
@@ -85,7 +170,7 @@ export default function ExtranetLayout({ children }: { children: ReactNode }) {
     { label: "Quản lý khách sạn", href: "/extranet/hotels", icon: "ri-building-line" },
     { label: "Quản lý đơn đặt", href: "/extranet/bookings", icon: "ri-calendar-check-line" },
     // { label: "Đánh giá của khách", href: "/extranet/reviews", icon: "ri-star-line" },
-    // { label: "Khuyến mãi & Vouchers", href: "/extranet/promotions", icon: "ri-coupon-3-line" },
+    { label: "Khuyến mãi", href: "/extranet/promotions", icon: "ri-coupon-3-line" },
     { label: "Tài chính & Doanh thu", href: "/extranet/finance", icon: "ri-wallet-3-line" },
     { label: "Cài đặt & Thanh toán", href: "/extranet/settings", icon: "ri-settings-3-line" },
   ];
@@ -99,7 +184,7 @@ export default function ExtranetLayout({ children }: { children: ReactNode }) {
         <div className="navbar-custom">
           <div className="topbar container-fluid">
             <div className="d-flex align-items-center gap-1">
-              <div className="logo-topbar">
+              <div aria-hidden={isCompactViewport && isSidebarOpen} className="logo-topbar" inert={isCompactViewport && isSidebarOpen}>
                 <Link href="/extranet/dashboard" className="logo-light">
                   <span className="logo-lg">
                     <h3 className="text-white mt-3">Booking Extranet</h3>
@@ -118,14 +203,27 @@ export default function ExtranetLayout({ children }: { children: ReactNode }) {
                 </Link>
               </div>
 
-              <button className="button-toggle-menu">
-                <i className="mdi mdi-menu"></i>
+              <button
+                aria-controls="extranet-navigation"
+                aria-expanded={isCompactViewport ? isSidebarOpen : !isSidebarCondensed}
+                aria-label={isCompactViewport
+                  ? isSidebarOpen ? "Đóng menu điều hướng" : "Mở menu điều hướng"
+                  : isSidebarCondensed ? "Mở rộng menu điều hướng" : "Thu gọn menu điều hướng"}
+                className="extranet-menu-toggle"
+                onClick={() => {
+                  if (isCompactViewport) setIsSidebarOpen((open) => !open);
+                  else setIsSidebarCondensed((condensed) => !condensed);
+                }}
+                ref={menuToggleRef}
+                type="button"
+              >
+                <i className={`mdi ${isCompactViewport && isSidebarOpen ? "mdi-close" : "mdi-menu"}`} aria-hidden="true"></i>
               </button>
 
               <h4 className="page-title d-none d-sm-block">Đối Tác</h4>
             </div>
 
-            <ul className="topbar-menu d-flex align-items-center gap-3">
+            <ul aria-hidden={isCompactViewport && isSidebarOpen} className="topbar-menu d-flex align-items-center gap-3" inert={isCompactViewport && isSidebarOpen}>
               {/* Currency & Language (same logic as client app) */}
               <li className="dropdown d-none d-lg-flex align-items-center gap-3 me-2">
                 <button
@@ -140,16 +238,21 @@ export default function ExtranetLayout({ children }: { children: ReactNode }) {
               </li>
 
               <li className="dropdown">
-                <a className="nav-link dropdown-toggle arrow-none nav-user" data-bs-toggle="dropdown" href="#" role="button" aria-expanded="false">
+                <button
+                  aria-label={`Mở menu tài khoản: ${user.full_name || "người dùng"}`}
+                  className="extranet-account-menu nav-link dropdown-toggle arrow-none nav-user"
+                  data-bs-toggle="dropdown"
+                  type="button"
+                >
                   <span className="account-user-avatar">
-                    <div className="bg-primary text-white rounded-circle d-flex align-items-center justify-content-center" style={{ width: 32, height: 32 }}>
+                    <span className="bg-primary text-white rounded-circle d-flex align-items-center justify-content-center" style={{ width: 32, height: 32 }}>
                       {(user.full_name?.[0] || "U").toUpperCase()}
-                    </div>
+                    </span>
                   </span>
                   <span className="d-lg-block d-none">
-                    <h5 className="my-0 fw-normal">{user.full_name} <i className="ri-arrow-down-s-line fs-22 d-none d-sm-inline-block align-middle"></i></h5>
+                    <span className="my-0 fw-normal">{user.full_name} <i className="ri-arrow-down-s-line fs-22 d-none d-sm-inline-block align-middle"></i></span>
                   </span>
-                </a>
+                </button>
                 <div className="dropdown-menu dropdown-menu-end dropdown-menu-animated profile-dropdown">
                   <div className="dropdown-header noti-title">
                     <h6 className="text-overflow m-0">Xin chào!</h6>
@@ -170,7 +273,14 @@ export default function ExtranetLayout({ children }: { children: ReactNode }) {
         {/* End Topbar */}
 
         {/* Left Sidebar */}
-        <div className="leftside-menu">
+        <div
+          aria-hidden={isCompactViewport && !isSidebarOpen}
+          className="leftside-menu"
+          id="extranet-navigation"
+          role={isCompactViewport && isSidebarOpen ? "dialog" : undefined}
+          aria-label={isCompactViewport && isSidebarOpen ? "Menu điều hướng" : undefined}
+          aria-modal={isCompactViewport && isSidebarOpen ? "true" : undefined}
+        >
           <Link href="/extranet/dashboard" className="logo logo-light">
             <span className="logo-lg">
               <h3 className="text-white mt-3 text-center">VPL Booking</h3>
@@ -189,13 +299,17 @@ export default function ExtranetLayout({ children }: { children: ReactNode }) {
           </Link>
 
           <div data-simplebar>
-            <ul className="side-nav">
+            <ul aria-label="Điều hướng chính" className="side-nav">
               <li className="side-nav-title">Menu Chính</li>
               {navLinks.map((link) => {
                 const isActive = pathname.startsWith(link.href);
                 return (
                   <li className="side-nav-item" key={link.href}>
-                    <Link href={link.href} className={`side-nav-link ${isActive ? "active" : ""}`}>
+                    <Link
+                      href={link.href}
+                      className={`side-nav-link ${isActive ? "active" : ""}`}
+                      onClick={() => setIsSidebarOpen(false)}
+                    >
                       <i className={link.icon}></i>
                       <span> {link.label} </span>
                     </Link>
@@ -207,8 +321,23 @@ export default function ExtranetLayout({ children }: { children: ReactNode }) {
         </div>
         {/* End Left Sidebar */}
 
+        {isCompactViewport && isSidebarOpen ? (
+          <button
+            aria-hidden="true"
+            aria-label="Đóng menu điều hướng"
+            className="extranet-sidebar-backdrop"
+            onClick={() => setIsSidebarOpen(false)}
+            tabIndex={-1}
+            type="button"
+          />
+        ) : null}
+
         {/* Content Page */}
-        <div className="content-page">
+        <div
+          aria-hidden={isCompactViewport && isSidebarOpen}
+          className="content-page"
+          inert={isCompactViewport && isSidebarOpen}
+        >
           <div className="content">
             <div className="container-fluid">
               {children}

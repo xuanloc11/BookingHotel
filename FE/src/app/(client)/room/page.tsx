@@ -42,15 +42,18 @@ interface RoomPageProps {
 }
 
 export default async function Page({ searchParams }: RoomPageProps) {
-  const filters = parseHotelSearchParams(await searchParams);
+  const rawSearchParams = await searchParams;
+  const filters = parseHotelSearchParams(rawSearchParams);
   let hotels: Awaited<ReturnType<typeof fetchHotelSearchResults>>["hotels"] = [];
   let amenities: Awaited<ReturnType<typeof fetchHotelSearchResults>>["amenities"] = [];
+  let pagination: Awaited<ReturnType<typeof fetchHotelSearchResults>>["pagination"];
   let error: string | null = null;
 
   try {
     const results = await fetchHotelSearchResults(filters);
     hotels = results.hotels;
     amenities = results.amenities;
+    pagination = results.pagination;
   } catch (requestError) {
     error =
       requestError instanceof Error
@@ -87,7 +90,7 @@ export default async function Page({ searchParams }: RoomPageProps) {
         </section>
       ) : null}
 
-      <HotelResults hotels={hotels} />
+      <HotelResults hotels={hotels} pagination={pagination} searchParams={rawSearchParams} />
 
       {/* FooterOne */}
       <Footer />

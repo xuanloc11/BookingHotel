@@ -5,6 +5,7 @@ import type {
   HotelAvailabilityResponse,
   HotelDetails,
   HotelListResponse,
+  HotelPagination,
   HotelSearchFilters,
 } from "@/types/hotel";
 
@@ -34,27 +35,21 @@ export async function fetchHotels(
   const response = await fetchBackendJson<HotelListResponse>(
     `/hotels/${query ? `?${query}` : ""}`,
   );
-
-  const filteredHotels = applyHotelFilters(response.results, filters);
-  return filters.limit ? filteredHotels.slice(0, filters.limit) : filteredHotels;
+  return response.results;
 }
 
 export async function fetchHotelSearchResults(
   filters: HotelSearchFilters = {},
-): Promise<{ hotels: Hotel[]; amenities: string[] }> {
-  const params = new URLSearchParams();
-  if (filters.checkIn) params.append("checkIn", filters.checkIn);
-  if (filters.checkOut) params.append("checkOut", filters.checkOut);
-  if (filters.rooms !== undefined) params.append("rooms", filters.rooms.toString());
-
-  const queryString = params.toString();
+): Promise<{ hotels: Hotel[]; amenities: string[]; pagination?: HotelPagination }> {
+  const queryString = buildHotelQuery(filters);
   const response = await fetchBackendJson<HotelListResponse>(
     queryString ? `/hotels/?${queryString}` : "/hotels/"
   );
 
   return {
-    hotels: applyHotelFilters(response.results, filters),
-    amenities: collectAmenities(response.results),
+    hotels: response.results,
+    amenities: response.amenities ?? collectAmenities(response.results),
+    pagination: response.pagination ?? undefined,
   };
 }
 
@@ -62,7 +57,7 @@ export async function fetchHotelBySlug(slug: string): Promise<HotelDetails> {
   try {
     const hotel = await fetchBackendJson<Hotel>(`/hotels/${slug}/`);
     return toHotelDetails(hotel);
-  } catch (error) {
+  } catch {
     throw new Error("Hotel not found.");
   }
 }
@@ -112,61 +107,14 @@ function buildHotelQuery(filters: HotelSearchFilters): string {
   }
 
   filters.amenities?.forEach((amenity) => params.append("amenities", amenity));
+  if (filters.checkIn) params.set("checkIn", filters.checkIn);
+  if (filters.checkOut) params.set("checkOut", filters.checkOut);
+  if (filters.rooms !== undefined) params.set("rooms", String(filters.rooms));
+  if (filters.limit !== undefined) params.set("limit", String(filters.limit));
+  if (filters.page !== undefined) params.set("page", String(filters.page));
+  if (filters.pageSize !== undefined) params.set("pageSize", String(filters.pageSize));
 
   return params.toString();
-}
-
-function normalize(value: string): string {
-  return value.trim().toLowerCase();
-}
-
-function applyHotelFilters(
-  hotels: Hotel[],
-  filters: HotelSearchFilters,
-): Hotel[] {
-  const location = filters.location ? normalize(filters.location) : null;
-  const amenities = filters.amenities?.map(normalize).filter(Boolean) ?? [];
-
-  const filtered = hotels.filter((hotel) => {
-    const matchesLocation = location
-      ? normalize(`${hotel.province} ${hotel.address}`).includes(location)
-      : true;
-    const matchesMinPrice =
-      filters.priceMin !== undefined
-        ? hotel.price_per_night >= filters.priceMin
-        : true;
-    const matchesMaxPrice =
-      filters.priceMax !== undefined
-        ? hotel.price_per_night <= filters.priceMax
-        : true;
-    const matchesReviewScore =
-      filters.starRating !== undefined ? hotel.rating >= filters.starRating : true;
-    const matchesStars =
-      filters.stars !== undefined ? (hotel.stars || 5) >= filters.stars : true;
-    const hotelAmenities = hotel.amenities.map(normalize);
-    const matchesAmenities = amenities.every((amenity) =>
-      hotelAmenities.some((hotelAmenity) => hotelAmenity.includes(amenity)),
-    );
-
-    return (
-      matchesLocation &&
-      matchesMinPrice &&
-      matchesMaxPrice &&
-      matchesReviewScore &&
-      matchesStars &&
-      matchesAmenities
-    );
-  });
-
-  if (filters.sortBy === "price_asc") {
-    filtered.sort((a, b) => a.price_per_night - b.price_per_night);
-  } else if (filters.sortBy === "price_desc") {
-    filtered.sort((a, b) => b.price_per_night - a.price_per_night);
-  } else if (filters.sortBy === "rating_desc") {
-    filtered.sort((a, b) => b.rating - a.rating || b.reviews_count - a.reviews_count);
-  }
-
-  return filtered;
 }
 
 function collectAmenities(hotels: Hotel[]): string[] {
