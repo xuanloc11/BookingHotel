@@ -43,6 +43,7 @@ urlpatterns = [
     path('holds/', views.create_room_hold, name='api-holds-create'),
     path('holds', views.create_room_hold),
     path('holds/<str:hold_id>/', views.release_room_hold, name='api-holds-release'),
+    path('holds/<str:hold_id>/promotion/', views.apply_hold_promotion, name='api-hold-promotion'),
     path('bookings/my/', views.my_bookings, name='api-bookings-my'),
     path('bookings/my', views.my_bookings),
     path('bookings/guest-lookup/', views.booking_guest_detail, name='api-bookings-guest-lookup'),

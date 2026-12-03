@@ -276,11 +276,21 @@ def create_room_hold(request):
     return JsonResponse(booking_service.create_room_hold(_parse_json_body(request), _require_user(request)), status=201)
 
 
-@require_http_methods(['DELETE'])
+@require_http_methods(['GET', 'DELETE'])
 @api_errors
 def release_room_hold(request, hold_id):
+    if request.method == 'GET':
+        return JsonResponse(booking_service.get_room_hold(hold_id, _require_user(request)))
     booking_service.release_hold(hold_id, _require_user(request))
     return HttpResponse(status=204)
+
+
+@require_http_methods(['POST'])
+@api_errors
+def apply_hold_promotion(request, hold_id):
+    user = _require_user(request)
+    check_auth_rate(request, 'hold-promotion', str(user.pk), limit=120)
+    return JsonResponse(booking_service.apply_hold_promotion(hold_id, _parse_json_body(request), user))
 
 
 @require_GET

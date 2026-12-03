@@ -33,7 +33,7 @@ const Breadcrumb: FC<BreadcrumbProps> = ({ title, sub_title, imageUrl, titleKey,
                 {subTitleKey ? t(subTitleKey) : sub_title}
               </span>
 
-              <h2 className='breadcrumb-title tw-text-25 fw-normal text-white tw-char-animation'>
+              <h2 className='breadcrumb-title tw-text-25 fw-normal text-white tw-char-animation' style={{ overflow: "clip" }}>
                 {titleKey ? t(titleKey) : title}
               </h2>
             </div>

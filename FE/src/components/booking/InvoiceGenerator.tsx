@@ -130,6 +130,10 @@ export default function InvoiceGenerator({ booking }: InvoiceGeneratorProps) {
                   <td>Tạm tính:</td>
                   <td className="text-end">{formatMoney(booking.price?.subtotal || 0)}</td>
                 </tr>
+                {booking.price?.promotion && <tr>
+                  <td>Khuyến mãi ({booking.price.promotion.code}):</td>
+                  <td className="text-end">−{formatMoney(booking.price.discount_amount || 0)}</td>
+                </tr>}
                 <tr>
                   <td>Thuế & phí:</td>
                   <td className="text-end">{formatMoney(booking.price?.taxes_and_fees || 0)}</td>

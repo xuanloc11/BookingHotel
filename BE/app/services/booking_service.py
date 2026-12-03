@@ -1,8 +1,10 @@
 from dataclasses import dataclass
+from copy import deepcopy
 from datetime import datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from hashlib import sha256
 import json
+import re
 from secrets import compare_digest
 from uuid import uuid4
 
@@ -12,7 +14,7 @@ from django.db import transaction
 from django.db.models import Avg, Count, F
 from django.utils import timezone
 
-from app.models import Booking, BookingQuote, BookingRoom, BookingStatusHistory, Hotel, Profile, Review, RoomAvailability, RoomHold, RoomHoldLine
+from app.models import Booking, BookingQuote, BookingRoom, BookingStatusHistory, Hotel, Profile, Promotion, Review, RoomAvailability, RoomHold, RoomHoldLine
 from app.services import booking_validation as validation
 from app.services.email_service import EmailService
 from app.services.errors import BookingError
@@ -86,6 +88,7 @@ class BookingService:
             if hotel.is_refundable else 'Phòng không áp dụng hoàn tiền khi hủy theo chính sách khách sạn.')
         price = {'currency': 'VND', 'nightly_rate': next(iter(nightly_totals.values())),
                  'nights': len(nightly_totals), 'rooms': selection['guests']['rooms'], 'subtotal': subtotal,
+                 'discount_amount': 0, 'discounted_subtotal': subtotal, 'promotion': None,
                  'tax_rate': str(tax_rate), 'taxes_and_fees': taxes, 'total': subtotal + taxes,
                  'nightly_totals': [{'date': day, 'total': amount} for day, amount in nightly_totals.items()],
                  'cancellation_policy': policy, 'cancellation_deadline': deadline.isoformat(), 'is_refundable': hotel.is_refundable,
@@ -115,6 +118,83 @@ class BookingService:
         RoomHoldLine.objects.bulk_create([RoomHoldLine(hold=hold, room_type_id=room['room_type_id'], quantity=room['quantity'])
             for room in quote.selection['room_selections']])
         return {'hold_id': hold.hold_id, **self.quote_payload(quote)}
+
+    def _locked_active_hold(self, hold_id, user):
+        hold_id = validation.text(hold_id, 'hold_id', maximum=50)
+        existing = RoomHold.objects.filter(hold_id=hold_id, user=user).only('hotel_id').first()
+        if existing is None:
+            raise BookingError('Không tìm thấy lượt giữ phòng.', code='hold_not_found', status=404)
+        self.inventory.lock_hotel(existing.hotel_id)
+        # Re-read after the hotel lock: releases, bookings and promotion changes use this lock.
+        hold = RoomHold.objects.select_related('quote').get(pk=existing.pk, user=user)
+        if not hold.is_active or hold.expires_at <= timezone.now() or hold.quote is None:
+            raise BookingError('Lượt giữ phòng đã hết hạn hoặc không còn hiệu lực.', code='hold_expired', status=409)
+        self._active_quote(hold.quote)
+        if Booking.objects.filter(quote=hold.quote).exists():
+            raise BookingError('Báo giá này đã được dùng để đặt phòng.', code='quote_consumed', status=409)
+        return hold
+
+    def _hold_payload(self, hold):
+        return {'hold_id': hold.hold_id, **self.quote_payload(hold.quote),
+                'expires_at': hold.expires_at.isoformat()}
+
+    @transaction.atomic
+    def get_room_hold(self, hold_id, user):
+        self._lock_user(user)
+        return self._hold_payload(self._locked_active_hold(hold_id, user))
+
+    @transaction.atomic
+    def apply_hold_promotion(self, hold_id, payload, user):
+        self._lock_user(user)
+        hold = self._locked_active_hold(hold_id, user)
+        expected_quote_id = validation.text(payload.get('quote_id'), 'quote_id', maximum=32)
+        if hold.quote.quote_id != expected_quote_id:
+            raise BookingError('Báo giá đã thay đổi. Vui lòng tải lại giá trước khi tiếp tục.',
+                               code='quote_changed', status=409)
+        code = payload.get('promotion_code')
+        invalid_promotion = BookingError('Mã khuyến mãi không hợp lệ hoặc đã hết thời gian áp dụng.',
+            code='promotion_invalid', fields={'promotion_code': 'Kiểm tra mã và thời gian áp dụng của khách sạn.'})
+        if not isinstance(code, str):
+            raise invalid_promotion
+        code = code.strip()
+        if len(code) > 50 or (code and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', code)):
+            raise invalid_promotion
+        promotion = None
+        if code:
+            today = timezone.localdate()
+            try:
+                promotion = Promotion.objects.get(hotel_id=hold.hotel_id, code__iexact=code.upper(),
+                    is_active=True, start_date__lte=today, end_date__gte=today)
+            except (Promotion.DoesNotExist, Promotion.MultipleObjectsReturned):
+                raise invalid_promotion from None
+            if (promotion.discount_type not in {Promotion.TYPE_PERCENTAGE, Promotion.TYPE_FIXED}
+                    or not isinstance(promotion.discount_value, int) or promotion.discount_value <= 0
+                    or (promotion.discount_type == Promotion.TYPE_PERCENTAGE and promotion.discount_value > 100)):
+                raise invalid_promotion
+
+        # Reprice from the original room subtotal, never from an already discounted total.
+        price = deepcopy(hold.quote.price)
+        subtotal = price['subtotal']
+        discount = 0
+        if promotion:
+            discount = (int((Decimal(subtotal) * Decimal(promotion.discount_value) / 100)
+                            .quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+                        if promotion.discount_type == Promotion.TYPE_PERCENTAGE else promotion.discount_value)
+        discount = min(subtotal, discount)
+        discounted_subtotal = subtotal - discount
+        taxes = int((Decimal(discounted_subtotal) * Decimal(price['tax_rate']))
+                    .quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+        price.update(discount_amount=discount, discounted_subtotal=discounted_subtotal,
+                     taxes_and_fees=taxes, total=discounted_subtotal + taxes,
+                     promotion=({'id': promotion.id, 'code': promotion.code, 'name': promotion.name,
+                                 'discount_type': promotion.discount_type, 'discount_value': promotion.discount_value}
+                                if promotion else None))
+        quote = BookingQuote.objects.create(quote_id=uuid4().hex, user=user, hotel_id=hold.hotel_id,
+            selection=hold.quote.selection, room_lines=hold.quote.room_lines, price=price,
+            expires_at=hold.quote.expires_at)
+        hold.quote = quote
+        hold.save(update_fields=['quote'])
+        return self._hold_payload(hold)
 
     @transaction.atomic
     def release_hold(self, hold_id, user):
@@ -158,6 +238,10 @@ class BookingService:
             is_group_booking=quote.selection['guests']['rooms'] >= 10)
         BookingRoom.objects.bulk_create([BookingRoom(booking=booking, room_type_id=line['room_type_id'],
             room_type_name=line['room_type_name'], quantity=line['quantity'], price=line['price']) for line in quote.room_lines])
+        promotion = quote.price.get('promotion')
+        if promotion:
+            # Count accepted booking requests once; cancellation does not undo historical usage.
+            Promotion.objects.filter(pk=promotion['id'], hotel=hotel).update(usage_count=F('usage_count') + 1)
         hold.is_active = False
         hold.save(update_fields=['is_active'])
         history = BookingStatusHistory.objects.create(booking=booking, actor=user, to_status=Booking.STATUS_PENDING)

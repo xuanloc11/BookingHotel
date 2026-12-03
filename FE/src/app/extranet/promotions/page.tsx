@@ -211,7 +211,7 @@ export default function ExtranetPromotions() {
             <section className="card" id="promotion-form" aria-labelledby="promotion-form-title">
               <div className="card-body">
                 <h5 className="card-title mb-1" id="promotion-form-title">Chương trình mới</h5>
-                <p className="text-muted mb-4">Mã chỉ được quản lý tại đây; hiện chưa áp dụng vào bước đặt phòng.</p>
+                <p className="text-muted mb-4">Khách có thể nhập mã tại bước đặt phòng. Mã giảm trên tiền phòng trước thuế và phải còn hiệu lực trong ngày đặt.</p>
                 <form onSubmit={handleCreate}>
                   <fieldset className="border-0 p-0 m-0 w-100" disabled={saving}>
                     <div className="row g-3">
@@ -357,7 +357,7 @@ export default function ExtranetPromotions() {
                 <div className="d-flex flex-column flex-lg-row align-items-stretch align-items-lg-center justify-content-between gap-3">
                   <div>
                     <h5 className="card-title mb-1" id="promotion-list-title">Danh sách chương trình</h5>
-                    <p className="text-muted mb-0">{promotions.length} chương trình khuyến mãi</p>
+                    <p className="text-muted mb-0">{promotions.length} chương trình khuyến mãi. Lượt dùng tính khi khách gửi đơn thành công, kể cả đơn hủy sau đó.</p>
                   </div>
                   <div className="input-group w-100" style={{ maxWidth: "24rem" }}>
                     <label className="visually-hidden" htmlFor="promotion-search">Tìm mã hoặc tên chương trình</label>

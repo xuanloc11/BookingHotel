@@ -84,7 +84,7 @@ export default async function CheckoutPage({ searchParams }: CheckoutPageProps) 
       <Preloader />
       <Header />
       <Breadcrumb title='Thanh toán' sub_title='Đặt phòng' titleKey='checkout.title' subTitleKey='checkout.booking' />
-      <CheckoutForm hotel={hotel} selection={selection} user={user} />
+      <CheckoutForm key={`${user.id}.${JSON.stringify(selection)}`} hotel={hotel} selection={selection} user={user} />
       <Footer />
     </AOSWrap>
   );

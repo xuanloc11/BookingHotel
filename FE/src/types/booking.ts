@@ -46,6 +46,9 @@ export interface BookingPriceBreakdown {
   nights: number;
   rooms: number;
   subtotal: number;
+  discount_amount?: number;
+  discounted_subtotal?: number;
+  promotion?: BookingPromotion | null;
   taxes_and_fees: number;
   total: number;
   tax_rate?: string;
@@ -54,6 +57,14 @@ export interface BookingPriceBreakdown {
   cancellation_deadline?: string;
   is_refundable?: boolean;
   deposit_percentage?: number;
+}
+
+export interface BookingPromotion {
+  id: number;
+  code: string;
+  name: string;
+  discount_type: "percentage" | "fixed";
+  discount_value: number;
 }
 
 export interface BookingQuote {

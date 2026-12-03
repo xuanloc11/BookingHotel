@@ -17,10 +17,8 @@ const LanguageContext = createContext<LanguageContextType>({
 
 export const LanguageProvider = ({ children }: { children: ReactNode }) => {
   const [language, setLanguage] = useState<Language>("vi");
-  const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
-    setMounted(true);
     const storedLang = localStorage.getItem("app_language") as Language;
     if (storedLang && (storedLang === "vi" || storedLang === "en")) {
       setLanguage(storedLang);
@@ -37,10 +35,6 @@ export const LanguageProvider = ({ children }: { children: ReactNode }) => {
     const dict = dictionaries[language] as Record<string, string>;
     return dict[key as string] || (key as string);
   };
-
-  if (!mounted) {
-    return <>{children}</>;
-  }
 
   return (
     <LanguageContext.Provider value={{ language, toggleLanguage, t }}>

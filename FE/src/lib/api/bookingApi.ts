@@ -96,6 +96,20 @@ export function releaseRoomHold(holdId: string): Promise<void> {
   return fetchBackendJson<void>(`/holds/${encodeURIComponent(holdId)}/`, { method: "DELETE" });
 }
 
+export function fetchRoomHold(holdId: string): Promise<RoomHoldResponse> {
+  return fetchBackendJson<RoomHoldResponse>(`/holds/${encodeURIComponent(holdId)}/`);
+}
+
+export function applyHoldPromotion(
+  holdId: string,
+  payload: { quote_id: string; promotion_code: string },
+): Promise<RoomHoldResponse> {
+  return fetchBackendJson<RoomHoldResponse>(`/holds/${encodeURIComponent(holdId)}/promotion/`, {
+    method: "POST",
+    body: payload,
+  });
+}
+
 export function createBookingReview(
   bookingId: string,
   payload: { rating: number; content: string },

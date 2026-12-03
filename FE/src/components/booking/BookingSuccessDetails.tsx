@@ -42,6 +42,11 @@ export default function BookingSuccessDetails({ bookingId, contact }: { bookingI
           <div><dt>Nhận phòng / trả phòng</dt><dd>{booking.check_in} / {booking.check_out}</dd></div>
           <div><dt>Người đặt</dt><dd>{booking.customer?.first_name} {booking.customer?.last_name}</dd></div>
           {booking.rooms.map(room => <div key={`${room.room_type_id}-${room.room_type_name}`}><dt>{room.room_type_name}</dt><dd>{room.quantity} phòng</dd></div>)}
+          {booking.price?.promotion && <>
+            <div><dt>Tiền phòng</dt><dd>{formatMoney(booking.price.subtotal)}</dd></div>
+            <div><dt>Khuyến mãi ({booking.price.promotion.code})</dt><dd>−{formatMoney(booking.price.discount_amount || 0)}</dd></div>
+            <div><dt>Thuế và phí</dt><dd>{formatMoney(booking.price.taxes_and_fees)}</dd></div>
+          </>}
           <div className="border-top pt-3"><dt className="fw-bold">Tổng tiền</dt><dd className="fw-bold">{formatMoney(booking.total)}</dd></div>
         </dl>
         <p>{booking.price?.cancellation_policy}</p>

@@ -140,11 +140,11 @@ test("vendor confirms a request and the customer sees the actual updated status"
     await vendor.goto("/extranet/bookings/");
     await vendor.getByPlaceholder("Tìm theo Mã đơn, Tên khách, Số điện thoại...").fill(bookingId!);
     const row = vendor.getByRole("row").filter({ hasText: bookingId });
-    await expect(row).toContainText("Chờ duyệt");
+    await expect(row).toContainText(/Chờ duyệt/i);
     await row.getByRole("button", { name: "Đổi trạng thái" }).click();
-    await vendor.getByRole("button", { name: "Xác nhận đơn", exact: true }).click();
+    await vendor.getByRole("button", { name: /Xác nhận đơn$/ }).click();
     await vendor.getByRole("button", { name: "Đồng ý", exact: true }).click();
-    await expect(row).toContainText("Đã xác nhận");
+    await expect(row).toContainText(/Đã xác nhận/i);
     await page.reload();
     await expect(page.getByRole("status").filter({ hasText: "Khách sạn đã xác nhận" })).toBeVisible();
   } finally {
