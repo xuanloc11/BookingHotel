@@ -12,6 +12,8 @@ export interface VendorPromotion {
   name: string;
   discount_type: PromotionDiscountType;
   discount_value: number;
+  min_nights?: number;
+  min_subtotal?: number;
   start_date: string | null;
   end_date: string | null;
   usage_count: number;
@@ -23,6 +25,8 @@ export interface VendorPromotionInput {
   name: string;
   discount_type: PromotionDiscountType;
   discount_value: number;
+  min_nights?: number;
+  min_subtotal?: number;
   start_date: string;
   end_date: string;
   is_active: boolean;

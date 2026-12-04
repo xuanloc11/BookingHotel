@@ -219,11 +219,12 @@ test("editing prefills the selected promotion and saves only editable fields wit
       code: updated.code, name: updated.name, discount_type: updated.discount_type,
       discount_value: updated.discount_value, start_date: updated.start_date,
       end_date: updated.end_date, is_active: updated.is_active,
+      min_nights: 1, min_subtotal: 0,
     } }]);
     releasePatch.resolve();
     const row = promotionRow(page, updated.code);
     await expect(row).toContainText(updated.name);
-    await expect(row.getByRole("cell").nth(2)).toHaveText("150.000 ₫");
+    await expect(row.getByRole("cell").nth(2)).toContainText("150.000 ₫");
     await expect(row.getByRole("cell").nth(4)).toHaveText("8 lượt");
     await expect(row).toContainText("Đang tạm dừng");
     await expect(form).toBeHidden();

@@ -372,7 +372,8 @@ def reply_review(request, user, review_id: int):
     return JsonResponse({'message': 'Reply submitted successfully.'})
 
 PROMOTION_EDITABLE_FIELDS = frozenset({
-    'code', 'name', 'discount_type', 'discount_value', 'start_date', 'end_date', 'is_active',
+    'code', 'name', 'discount_type', 'discount_value', 'min_nights', 'min_subtotal',
+    'start_date', 'end_date', 'is_active',
 })
 
 
@@ -383,6 +384,8 @@ def _serialize_promotion(promotion):
         'name': promotion.name,
         'discount_type': promotion.discount_type,
         'discount_value': promotion.discount_value,
+        'min_nights': promotion.min_nights,
+        'min_subtotal': promotion.min_subtotal,
         'start_date': promotion.start_date.isoformat() if promotion.start_date else None,
         'end_date': promotion.end_date.isoformat() if promotion.end_date else None,
         'usage_count': promotion.usage_count,
@@ -401,6 +404,8 @@ def _promotion_values(payload):
         raise BookingError('Loại giảm giá không hợp lệ.', fields={'discount_type': 'Chọn giảm theo phần trăm hoặc số tiền.'})
     discount_value = integer(payload.get('discount_value'), 'discount_value', minimum=1,
                               maximum=100 if discount_type == Promotion.TYPE_PERCENTAGE else 1_000_000_000)
+    min_nights = integer(payload.get('min_nights', 1), 'min_nights', minimum=1, maximum=30)
+    min_subtotal = integer(payload.get('min_subtotal', 0), 'min_subtotal', minimum=0, maximum=1_000_000_000)
 
     def promotion_date(field):
         value = payload.get(field)
@@ -420,6 +425,7 @@ def _promotion_values(payload):
     if not isinstance(is_active, bool):
         raise BookingError('Trạng thái khuyến mãi không hợp lệ.', fields={'is_active': 'Cần giá trị bật hoặc tắt.'})
     return {'code': code, 'name': name, 'discount_type': discount_type, 'discount_value': discount_value,
+            'min_nights': min_nights, 'min_subtotal': min_subtotal,
             'start_date': start_date, 'end_date': end_date, 'is_active': is_active}
 
 

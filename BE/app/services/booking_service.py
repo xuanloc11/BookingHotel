@@ -177,6 +177,17 @@ class BookingService:
         subtotal = price['subtotal']
         discount = 0
         if promotion:
+            start, end = validation.stay_dates(hold.quote.selection['check_in'], hold.quote.selection['check_out'])
+            requirements = []
+            # Stay length is calendar nights, not nights multiplied by room quantity.
+            if (end - start).days < promotion.min_nights:
+                requirements.append(f'lưu trú ít nhất {promotion.min_nights} đêm')
+            if subtotal < promotion.min_subtotal:
+                amount = f'{promotion.min_subtotal:,}'.replace(',', '.')
+                requirements.append(f'tiền phòng trước giảm giá và thuế ít nhất {amount} ₫')
+            if requirements:
+                message = 'Mã này yêu cầu ' + ' và '.join(requirements) + '.'
+                raise BookingError(message, code='promotion_not_eligible', fields={'promotion_code': message})
             discount = (int((Decimal(subtotal) * Decimal(promotion.discount_value) / 100)
                             .quantize(Decimal('1'), rounding=ROUND_HALF_UP))
                         if promotion.discount_type == Promotion.TYPE_PERCENTAGE else promotion.discount_value)

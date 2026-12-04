@@ -108,9 +108,22 @@ CI trong `.github/workflows/ci.yml` chạy kiểm tra Python, migration, test Po
 
 Tiền API luôn là VND và trạng thái là mã ổn định (`pending`, `confirmed`...). Frontend chịu trách nhiệm dịch và hiển thị tiền quy đổi. Mức thuế/phí mặc định 10% giữ theo quy tắc backend cũ, cấu hình qua `BOOKING_TAX_RATE`; cần chốt chính sách kinh doanh trước khi mở khách thật.
 
+## Điều kiện khuyến mãi
+
+Đối tác tạo/sửa mã tại `/extranet/promotions/` hoặc API `/api/vendor/promotions/` và `PATCH /api/vendor/promotions/{id}/`. Hai trường tùy chọn khi tạo:
+
+- `min_nights`: số đêm lưu trú tối thiểu, số nguyên từ 1 đến 30, mặc định 1. Không nhân số đêm với số phòng.
+- `min_subtotal`: tổng tiền phòng tối thiểu của cả đơn trước giảm giá và thuế, số nguyên VND từ 0 đến 1.000.000.000, mặc định 0. Giá trị 0 không yêu cầu mức tiền tối thiểu.
+
+PATCH giữ nguyên trường không gửi; `null`, chuỗi số, boolean và số thực bị từ chối. Migration `0017` thêm giá trị mặc định cho mã cũ và ràng buộc khoảng giá trị tại database, giữ nguyên mức giảm và số lượt dùng.
+
+Khi khách áp mã qua `POST /api/holds/{hold_id}/promotion/`, server kiểm tra số đêm từ ngày nhận/trả phòng đã lưu và tiền phòng gốc trong báo giá. Ví dụ hai phòng lưu trú hai đêm vẫn cần mã cho phép hai đêm; tổng tiền trước thuế thấp hơn mức tối thiểu một đồng sẽ bị từ chối, kể cả tổng sau thuế cao hơn. Mã không đủ điều kiện trả `400`, `code: promotion_not_eligible` và lỗi trường `promotion_code`; giá, mã đang dùng, lượt giữ phòng và thời hạn giữ được giữ nguyên. Bỏ mã vẫn được phép.
+
+Điều kiện được kiểm tra lúc áp mã. Nếu đối tác sửa điều kiện sau khi khách đã nhận báo giá giảm, đơn tạo từ báo giá còn hiệu lực vẫn dùng giá đã chấp nhận. Gửi lại cùng yêu cầu đặt phòng không tăng lượt dùng lần nữa.
+
 ## Lưu ý khi triển khai bản nâng cấp
 
-- Triển khai frontend và API cùng phiên bản, chạy migration đến `0016` trên staging trước. Có backup trước khi migrate production. Các cột mới bổ sung, không tự chuyển đổi hoặc xóa lịch sử đơn/tiền.
+- Triển khai frontend và API cùng phiên bản, chạy migration đến `0017` trên staging trước. Có backup trước khi migrate production. Các cột mới bổ sung, không tự chuyển đổi hoặc xóa lịch sử đơn/tiền.
 - Xác thực mới dùng session; token JavaScript cũ không được chấp nhận. Người dùng cần đăng nhập lại sau nâng cấp.
 - `RoomAvailability.total_rooms=NULL` biểu thị dòng tồn cũ đã trừ booking. Service giữ số còn lại này và chỉ trừ thêm đơn mới/hold, tránh trừ hai lần. Khi đối tác lưu lịch mới, họ xác nhận tổng lượng phòng được cấp; server kiểm tra không thấp hơn phòng đang giữ/đặt.
 - Chạy worker `npm run worker` hoặc `python BE/manage.py process_notifications --watch`. Sự kiện được lưu cùng transaction đặt phòng; email lỗi có retry, tối đa 10 lần. Theo dõi các dòng outbox chưa gửi/hết lượt retry. Backend Resend dùng idempotency key để hạn chế email lặp.

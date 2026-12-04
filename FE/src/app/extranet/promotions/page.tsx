@@ -15,8 +15,10 @@ import { BackendApiError } from "@/lib/api/backend";
 
 type PromotionStatus = "active" | "upcoming" | "ended" | "paused";
 type StatusFilter = "all" | PromotionStatus;
-type PromotionFormState = Omit<VendorPromotionInput, "discount_value"> & {
+type PromotionFormState = Omit<VendorPromotionInput, "discount_value" | "min_nights" | "min_subtotal"> & {
   discount_value: string;
+  min_nights: string;
+  min_subtotal: string;
 };
 
 const EMPTY_FORM: PromotionFormState = {
@@ -24,6 +26,8 @@ const EMPTY_FORM: PromotionFormState = {
   name: "",
   discount_type: "percentage",
   discount_value: "20",
+  min_nights: "1",
+  min_subtotal: "0",
   start_date: "",
   end_date: "",
   is_active: true,
@@ -67,6 +71,14 @@ function formatDate(value: string | null): string {
 function formatDiscount(type: PromotionDiscountType, value: number): string {
   if (type === "percentage") return `${value}%`;
   return `${new Intl.NumberFormat("vi-VN").format(value)} ₫`;
+}
+
+function integerInput(value: string, minimum: number, maximum: number): number | undefined {
+  if (!/^\d+$/.test(value.trim())) return undefined;
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number >= minimum && number <= maximum
+    ? number
+    : undefined;
 }
 
 export default function ExtranetPromotions() {
@@ -137,7 +149,8 @@ export default function ExtranetPromotions() {
     if (saveInFlight.current || deleteInFlight.current || toggleInFlight.current) return;
     setEditingId(promotion.id);
     setForm({ code: promotion.code, name: promotion.name, discount_type: promotion.discount_type,
-      discount_value: String(promotion.discount_value), start_date: promotion.start_date || "",
+      discount_value: String(promotion.discount_value), min_nights: String(promotion.min_nights ?? 1),
+      min_subtotal: String(promotion.min_subtotal ?? 0), start_date: promotion.start_date || "",
       end_date: promotion.end_date || "", is_active: promotion.is_active });
     setFormError(null);
     setFieldErrors({});
@@ -145,9 +158,10 @@ export default function ExtranetPromotions() {
     setShowForm(true);
   }
 
-  function inputAccessibility(field: string) {
+  function inputAccessibility(field: string, descriptionId?: string) {
     return { "aria-invalid": !!fieldErrors[field],
-      "aria-describedby": fieldErrors[field] ? `promotion-${field}-error` : undefined };
+      "aria-describedby": [descriptionId, fieldErrors[field] ? `promotion-${field}-error` : undefined]
+        .filter(Boolean).join(" ") || undefined };
   }
 
   function fieldError(field: string) {
@@ -189,11 +203,24 @@ export default function ExtranetPromotions() {
       return;
     }
 
+    const minNights = integerInput(form.min_nights, 1, 30);
+    const minSubtotal = integerInput(form.min_subtotal, 0, 1_000_000_000);
+    const conditionErrors: Record<string, string> = {};
+    if (minNights === undefined) conditionErrors.min_nights = "Nhập số nguyên từ 1 đến 30 đêm.";
+    if (minSubtotal === undefined) conditionErrors.min_subtotal = "Nhập số nguyên từ 0 đến 1.000.000.000 VND.";
+    if (minNights === undefined || minSubtotal === undefined) {
+      setFieldErrors(conditionErrors);
+      setFormError("Vui lòng kiểm tra điều kiện áp dụng.");
+      return;
+    }
+
     const payload: VendorPromotionInput = {
       ...form,
       code: form.code.trim().toUpperCase(),
       name: form.name.trim(),
       discount_value: discountValue,
+      min_nights: minNights,
+      min_subtotal: minSubtotal,
     };
 
     saveInFlight.current = true;
@@ -299,7 +326,7 @@ export default function ExtranetPromotions() {
             <section className="card" id="promotion-form" aria-labelledby="promotion-form-title">
               <div className="card-body">
                 <h5 className="card-title mb-1" id="promotion-form-title">{editingId !== null ? "Chỉnh sửa chương trình" : "Chương trình mới"}</h5>
-                <p className="text-muted mb-4">Khách có thể nhập mã tại bước đặt phòng. Mã giảm trên tiền phòng trước thuế và phải còn hiệu lực trong ngày đặt (giờ Việt Nam). Thay đổi chỉ áp dụng cho lần nhập mã tiếp theo; báo giá đã giữ và đơn đã tạo vẫn giữ mức giá cũ.</p>
+                <p className="text-muted mb-4">Khách có thể nhập mã tại bước đặt phòng. Mã giảm trên tiền phòng trước thuế và phải còn hiệu lực trong ngày đặt (giờ Việt Nam). Hệ thống kiểm tra điều kiện khi khách áp mã. Thay đổi chỉ áp dụng cho lần nhập mã tiếp theo; báo giá đã giữ và đơn đã tạo vẫn giữ mức giá cũ.</p>
                 {formError && <div className="alert alert-danger" role="alert">{formError}</div>}
                 <form onSubmit={handleSave}>
                   <fieldset className="border-0 p-0 m-0 w-100" disabled={saving || togglingId !== null}>
@@ -370,6 +397,40 @@ export default function ExtranetPromotions() {
                         value={form.discount_value}
                       />
                       {fieldError("discount_value")}
+                    </div>
+                    <div className="col-12 col-md-6">
+                      <label className="form-label" htmlFor="promotion-min-nights">Số đêm tối thiểu</label>
+                      <input
+                        className="form-control form-control-lg"
+                        id="promotion-min-nights"
+                        {...inputAccessibility("min_nights", "promotion-min-nights-help")}
+                        max={30}
+                        min={1}
+                        onChange={(event) => setForm((current) => ({ ...current, min_nights: event.target.value }))}
+                        required
+                        step={1}
+                        type="number"
+                        value={form.min_nights}
+                      />
+                      {fieldError("min_nights")}
+                      <div className="form-text" id="promotion-min-nights-help">Mặc định 1 đêm. Tính theo thời gian lưu trú, không nhân với số phòng.</div>
+                    </div>
+                    <div className="col-12 col-md-6">
+                      <label className="form-label" htmlFor="promotion-min-subtotal">Tiền phòng tối thiểu (VND)</label>
+                      <input
+                        className="form-control form-control-lg"
+                        id="promotion-min-subtotal"
+                        {...inputAccessibility("min_subtotal", "promotion-min-subtotal-help")}
+                        max={1_000_000_000}
+                        min={0}
+                        onChange={(event) => setForm((current) => ({ ...current, min_subtotal: event.target.value }))}
+                        required
+                        step={1}
+                        type="number"
+                        value={form.min_subtotal}
+                      />
+                      {fieldError("min_subtotal")}
+                      <div className="form-text" id="promotion-min-subtotal-help">Mặc định 0: không yêu cầu mức tiền tối thiểu. Tính tổng tiền phòng của cả đơn trước giảm giá và thuế.</div>
                     </div>
                     <div className="col-12 col-md-6">
                       <label className="form-label" htmlFor="promotion-start-date">Ngày bắt đầu</label>
@@ -538,7 +599,15 @@ export default function ExtranetPromotions() {
                           <tr key={promotion.id}>
                             <td><span className="badge bg-primary-subtle text-primary font-monospace">{promotion.code}</span></td>
                             <td className="text-wrap">{promotion.name}</td>
-                            <td className="fw-semibold">{formatDiscount(promotion.discount_type, promotion.discount_value)}</td>
+                            <td className="text-wrap">
+                              <div className="fw-semibold">{formatDiscount(promotion.discount_type, promotion.discount_value)}</div>
+                              <div className="small text-muted mt-1">Từ {promotion.min_nights ?? 1} đêm</div>
+                              <div className="small text-muted">
+                                {(promotion.min_subtotal ?? 0) > 0
+                                  ? `Tiền phòng từ ${formatDiscount("fixed", promotion.min_subtotal ?? 0)} trước giảm giá và thuế`
+                                  : "Không yêu cầu tiền phòng tối thiểu"}
+                              </div>
+                            </td>
                             <td className="text-nowrap">{formatDate(promotion.start_date)} – {formatDate(promotion.end_date)}</td>
                             <td>{promotion.usage_count.toLocaleString("vi-VN")} lượt</td>
                             <td><span className={`badge ${STATUS_STYLES[status]}`}>{STATUS_LABELS[status]}</span></td>

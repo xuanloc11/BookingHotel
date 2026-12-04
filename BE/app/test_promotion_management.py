@@ -51,7 +51,8 @@ class PromotionManagementTests(TestCase):
         listed = self.client.get(self.collection_path).json()['promotions'][0]
         self.assertEqual(payload['promotion'], listed)
         self.assertEqual(set(payload['promotion']), {'id', 'code', 'name', 'discount_type', 'discount_value',
-                                                     'start_date', 'end_date', 'usage_count', 'is_active'})
+                                                     'min_nights', 'min_subtotal', 'start_date', 'end_date',
+                                                     'usage_count', 'is_active'})
 
     def test_full_edit_normalizes_code_and_accepts_fixed_amount(self):
         today = timezone.localdate()

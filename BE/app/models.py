@@ -255,6 +255,8 @@ class Promotion(models.Model):
 	name = models.CharField(max_length=255)
 	discount_type = models.CharField(max_length=20, choices=TYPE_CHOICES, default=TYPE_PERCENTAGE)
 	discount_value = models.PositiveIntegerField(default=0)
+	min_nights = models.PositiveIntegerField(default=1)
+	min_subtotal = models.PositiveIntegerField(default=0)
 	start_date = models.DateField()
 	end_date = models.DateField()
 	usage_count = models.PositiveIntegerField(default=0)
@@ -264,6 +266,10 @@ class Promotion(models.Model):
 	class Meta:
 		constraints = [
 			models.UniqueConstraint(fields=('hotel', 'code'), name='uniq_promotion_hotel_code'),
+			models.CheckConstraint(condition=models.Q(min_nights__gte=1, min_nights__lte=30),
+				name='promotion_min_nights_range'),
+			models.CheckConstraint(condition=models.Q(min_subtotal__gte=0, min_subtotal__lte=1_000_000_000),
+				name='promotion_min_subtotal_range'),
 		]
 
 	def __str__(self):

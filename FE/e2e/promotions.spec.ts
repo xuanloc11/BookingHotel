@@ -81,6 +81,8 @@ test("creating a promotion keeps the refreshed list when the initial load finish
       start_date: promotion.start_date,
       end_date: promotion.end_date,
       is_active: promotion.is_active,
+      min_nights: 1,
+      min_subtotal: 0,
     });
 
     releaseCreate.resolve();
