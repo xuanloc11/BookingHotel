@@ -3,21 +3,20 @@ import { LanguageProvider } from "@/lib/i18n/LanguageContext";
 import { CurrencyProvider } from "@/lib/currency/CurrencyContext";
 import { Toaster } from "react-hot-toast";
 import { Inter, Outfit } from "next/font/google";
+import type { Metadata } from "next";
+import { getSiteOrigin } from "@/lib/seo";
 
 const inter = Inter({ subsets: ["latin", "vietnamese"], variable: "--body-font" });
 const outfit = Outfit({ subsets: ["latin", "latin-ext"], variable: "--heading-font" });
 
-export async function generateMetadata() {
+export async function generateMetadata(): Promise<Metadata> {
   return {
+    metadataBase: new URL(getSiteOrigin()),
     title: {
       default: "Booking Hotel App",
       template: "%s | Booking Hotel",
     },
     description: "Nền tảng đặt phòng khách sạn tiện lợi và nhanh chóng.",
-    robots: {
-      index: true,
-      follow: true,
-    },
   };
 }
 

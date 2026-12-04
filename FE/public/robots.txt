@@ -1,4 +1,0 @@
-User-agent: *
-Allow: /
-
-Sitemap: https://nextjs.elitestay.wowtheme7.com/sitemap.xml

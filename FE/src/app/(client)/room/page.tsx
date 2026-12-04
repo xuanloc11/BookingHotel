@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { cache } from "react";
 import AOSWrap from "@/helper/AOSWrap";
 import Preloader from "@/helper/Preloader";
 import Header from "@/components/layout/Header";
@@ -11,26 +12,47 @@ import {
   parseHotelSearchParams,
   type PageSearchParams,
 } from "@/lib/hotelSearchParams";
+import { siteUrl } from "@/lib/seo";
+import type { HotelSearchFilters } from "@/types/hotel";
 
-export const generateMetadata = async (): Promise<Metadata> => {
+// The string key shares one result between metadata and the rendered listing.
+const getSearchResults = cache((filtersKey: string) =>
+  fetchHotelSearchResults(JSON.parse(filtersKey) as HotelSearchFilters));
+
+export const generateMetadata = async ({ searchParams }: RoomPageProps): Promise<Metadata> => {
+  const raw = await searchParams;
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(raw)) {
+    if (/^utm_/i.test(key) || ["gclid", "fbclid"].includes(key.toLowerCase())) continue;
+    for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) {
+      query.append(key, item);
+    }
+  }
+  const pages = query.getAll("page");
+  const validPage = pages.length === 0 || (pages.length === 1 && /^[1-9]\d*$/.test(pages[0]) && Number(pages[0]) <= 10_000);
+  let indexable = validPage && [...query.keys()].every((key) => key === "page");
+  try {
+    const results = await getSearchResults(JSON.stringify(parseHotelSearchParams(raw)));
+    const actualPage = results.pagination?.page ?? 1;
+    if (Number(pages[0] ?? 1) !== actualPage) indexable = false;
+    // Backend clamps beyond the last page; those aliases must not be indexed.
+    if (actualPage === 1) query.delete("page");
+    else query.set("page", String(actualPage));
+  } catch {
+    indexable = false;
+  }
+  query.sort();
+  const url = siteUrl(query.size ? `/room/?${query}` : "/room/");
   return {
-    title: "Phòng | VPL Hotel",
-    description:
-      "VPL Hotel là nền tảng đặt phòng khách sạn tiện lợi và nhanh chóng.",
+    title: "Tìm phòng khách sạn | VPL Booking",
+    description: "Tìm và so sánh khách sạn theo điểm đến, tiện nghi và ngân sách cho chuyến đi của bạn.",
+    alternates: { canonical: url },
+    robots: { index: indexable, follow: true },
     openGraph: {
-      title: "Phòng | VPL Hotel",
-      description:
-        "VPL Hotel là nền tảng đặt phòng khách sạn tiện lợi và nhanh chóng.",
-      url: "https://booking.xloc.id.vn",
+      title: "Tìm phòng khách sạn | VPL Booking",
+      description: "Tìm và so sánh khách sạn theo điểm đến, tiện nghi và ngân sách cho chuyến đi của bạn.",
+      url,
       type: "website",
-      images: [
-        {
-          url: "https://booking.xloc.id.vn/images/meta.png",
-          width: 1200,
-          height: 630,
-          alt: "vplhotel",
-        },
-      ],
     },
   };
 };
@@ -50,7 +72,7 @@ export default async function Page({ searchParams }: RoomPageProps) {
   let error: string | null = null;
 
   try {
-    const results = await fetchHotelSearchResults(filters);
+    const results = await getSearchResults(JSON.stringify(filters));
     hotels = results.hotels;
     amenities = results.amenities;
     pagination = results.pagination;

@@ -110,7 +110,7 @@ Tiền API luôn là VND và trạng thái là mã ổn định (`pending`, `con
 
 ## Lưu ý khi triển khai bản nâng cấp
 
-- Triển khai frontend và API cùng phiên bản, chạy migration đến `0015` trên staging trước. Có backup trước khi migrate production. Các cột mới bổ sung, không tự chuyển đổi hoặc xóa lịch sử đơn/tiền.
+- Triển khai frontend và API cùng phiên bản, chạy migration đến `0016` trên staging trước. Có backup trước khi migrate production. Các cột mới bổ sung, không tự chuyển đổi hoặc xóa lịch sử đơn/tiền.
 - Xác thực mới dùng session; token JavaScript cũ không được chấp nhận. Người dùng cần đăng nhập lại sau nâng cấp.
 - `RoomAvailability.total_rooms=NULL` biểu thị dòng tồn cũ đã trừ booking. Service giữ số còn lại này và chỉ trừ thêm đơn mới/hold, tránh trừ hai lần. Khi đối tác lưu lịch mới, họ xác nhận tổng lượng phòng được cấp; server kiểm tra không thấp hơn phòng đang giữ/đặt.
 - Chạy worker `npm run worker` hoặc `python BE/manage.py process_notifications --watch`. Sự kiện được lưu cùng transaction đặt phòng; email lỗi có retry, tối đa 10 lần. Theo dõi các dòng outbox chưa gửi/hết lượt retry. Backend Resend dùng idempotency key để hạn chế email lặp.
@@ -118,3 +118,11 @@ Tiền API luôn là VND và trạng thái là mã ổn định (`pending`, `con
 - `python BE/manage.py check --deploy` kiểm tra cấu hình triển khai thực. HSTS subdomain/preload là lựa chọn cấu hình riêng, chỉ bật khi toàn bộ phạm vi tên miền tương ứng dùng HTTPS.
 - Trên Linux chạy API bằng `gunicorn --chdir BE BE.wsgi:application`; chạy `collectstatic`, cấu hình proxy phục vụ `BE/staticfiles`, HTTPS, backup/restore và giám sát. Kiểm tra `/api/health/` cho tiến trình và `/api/ready/` cho kết nối database.
 - Chưa mở online payment, hoàn tiền hoặc payout trước khi hoàn thiện tích hợp nhà cung cấp, sổ giao dịch và đối soát theo roadmap.
+
+## SEO và URL công khai
+
+Cấu hình `SITE_URL` trong môi trường frontend khi build và chạy, ví dụ `https://booking.xloc.id.vn` (mặc định hiện tại). Giá trị phải là origin HTTP(S), không có tài khoản, đường dẫn, query hoặc fragment. Canonical, sitemap và robots dùng cấu hình này, không suy ra từ `Host` của request. Khi kiểm thử bằng origin riêng, truyền cùng `SITE_URL` cho build và Playwright.
+
+`/sitemap.xml` tạo lúc request, chỉ chứa `/`, `/room/` và khách sạn đã duyệt có đường dẫn truy cập đúng. `GET /api/seo/hotels/?after_id=0&limit=500` cấp dữ liệu nhẹ gồm `id`, `slug`, `updated_at`; dùng `next_after_id` đến khi bằng `null`. Sitemap dùng thời điểm cập nhật đã lưu, không thay bằng thời gian request. Nếu API lỗi hoặc cursor không tiến, request sitemap thất bại thay vì trả danh sách thiếu. Bản pilot dùng một sitemap tối đa 50.000 URL; cần tách sitemap trước khi vượt 49.998 khách sạn. Khách sạn cũ thiếu slug bị một slug dạng số che mất đường dẫn cần được sửa thành slug riêng trước khi xuất hiện trong sitemap.
+
+Trang khách sạn dùng tên, mô tả, địa chỉ và ảnh thật trong metadata; các query chọn phòng không đổi canonical. Trang tìm kiếm giữ số trang thực tế, loại tham số tracking khỏi canonical và đặt `noindex, follow` cho bộ lọc, query không nhận diện hoặc trang vượt phạm vi. Trang tài khoản, checkout, kết quả đặt phòng, tra cứu đơn, admin và extranet trả `noindex, nofollow` ngay trong HTML. `/robots.txt` trỏ đúng sitemap, chặn `/api/` và cho phép crawler đọc HTML để nhận chỉ thị `noindex`; việc kiểm soát truy cập vẫn do xác thực và kiểm tra quyền của ứng dụng.

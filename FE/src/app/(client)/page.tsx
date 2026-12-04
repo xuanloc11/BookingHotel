@@ -9,6 +9,16 @@ import QuickPlanner from "@/components/home/QuickPlanner";
 import FeaturedHotelsCarousel from "@/components/home/FeaturedHotelsCarousel";
 import { fetchProvinces, fetchHotels } from "@/lib/api/hotelApi";
 import ClientHome from "@/components/home/ClientHome";
+import { siteUrl } from "@/lib/seo";
+
+export function generateMetadata(): Metadata {
+  return {
+    title: "Đặt phòng khách sạn | VPL Booking",
+    description: "Tìm khách sạn, xem tiện nghi và chọn phòng cho chuyến đi của bạn tại Việt Nam.",
+    alternates: { canonical: siteUrl("/") },
+    robots: { index: true, follow: true },
+  };
+}
 
 export default async function Home() {
   const provinces = await fetchProvinces().catch(() => []);

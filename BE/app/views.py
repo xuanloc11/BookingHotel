@@ -3,6 +3,8 @@ import json
 
 from django.contrib.auth import get_user_model, login as auth_login, logout as auth_logout
 from django.db import connection, IntegrityError, transaction
+from django.db.models import CharField, Exists, OuterRef, Q
+from django.db.models.functions import Cast, Trim
 from django.http import HttpResponse, JsonResponse
 from django.middleware.csrf import get_token
 from django.utils import timezone
@@ -10,7 +12,7 @@ from django.utils.http import urlsafe_base64_decode
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_http_methods
 
-from app.models import NewsletterSubscription, Profile
+from app.models import Hotel, NewsletterSubscription, Profile
 from app.services.auth_service import AuthService, normalized_email, verification_tokens
 from app.services.auth_throttle import check_auth_rate
 from app.services.booking_service import BookingService
@@ -96,6 +98,43 @@ def readiness_check(request):
 @require_GET
 def get_csrf_token(request):
     return JsonResponse({'csrf_token': get_token(request)})
+
+
+@require_GET
+@api_errors
+def seo_hotels(request):
+    def cursor_number(key, default, maximum=None):
+        value = request.GET.get(key)
+        if value is None:
+            return default
+        if not value or not value.isascii() or not value.isdecimal():
+            raise BookingError(f'Tham số {key} phải là số nguyên không âm.', fields={key: 'Giá trị không hợp lệ.'})
+        # IDs cannot exceed a signed bigint; larger cursors still mean an empty page.
+        digits = value.lstrip('0') or '0'
+        number = int(digits) if len(digits) <= 19 else 2 ** 63
+        if maximum is not None and not 1 <= number <= maximum:
+            raise BookingError(f'Tham số {key} phải từ 1 đến {maximum}.', fields={key: 'Giá trị không hợp lệ.'})
+        return min(number, 2 ** 63 - 1)
+
+    after_id = cursor_number('after_id', 0)
+    limit = cursor_number('limit', 500, maximum=500)
+    shadowing_hotels = Hotel.objects.filter(
+        status=Hotel.STATUS_APPROVED,
+        slug=Cast(OuterRef('pk'), output_field=CharField()),
+    )
+    hotels = Hotel.objects.filter(status=Hotel.STATUS_APPROVED, pk__gt=after_id).alias(
+        seo_fallback_shadowed=Exists(shadowing_hotels), seo_trimmed_slug=Trim('slug'),
+    ).exclude(
+        (Q(slug__isnull=True) | Q(seo_trimmed_slug='')) & Q(seo_fallback_shadowed=True),
+    ).order_by('pk').values('id', 'slug', 'updated_at')
+    rows = list(hotels[:limit + 1])
+    page = rows[:limit]
+    results = [{
+        'id': row['id'],
+        'slug': row['slug'] if row['slug'] and row['slug'].strip() else str(row['id']),
+        'updated_at': row['updated_at'].isoformat(),
+    } for row in page]
+    return JsonResponse({'results': results, 'next_after_id': page[-1]['id'] if len(rows) > limit else None})
 
 
 @require_GET
