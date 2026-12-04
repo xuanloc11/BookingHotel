@@ -19,6 +19,7 @@ from app.services import booking_validation as validation
 from app.services.email_service import EmailService
 from app.services.errors import BookingError
 from app.services.inventory_service import InventoryService
+from app.services.promotion_service import promotion_hold_counts, require_promotion_capacity
 
 
 @dataclass
@@ -108,6 +109,17 @@ class BookingService:
         hold = RoomHold.objects.filter(quote=quote, user=user).first()
         if hold and hold.is_active and hold.expires_at > timezone.now():
             return {'hold_id': hold.hold_id, **self.quote_payload(quote)}
+        snapshot = quote.price.get('promotion')
+        if snapshot:
+            promotion_id = snapshot.get('id') if isinstance(snapshot, dict) else None
+            promotion = (Promotion.objects.filter(pk=promotion_id, hotel=hotel).first()
+                         if type(promotion_id) is int else None)
+            if promotion is None:
+                message = 'Mã khuyến mãi trong báo giá không còn tồn tại. Vui lòng lấy báo giá mới.'
+                raise BookingError(message, code='promotion_invalid', fields={'promotion_code': message})
+            # Re-holding a released quote is a new claim. An existing active claim can transfer.
+            already_claimed = promotion_hold_counts(hotel.pk, user_id=user.pk).get(promotion.pk, 0) > 0
+            require_promotion_capacity(promotion, already_claimed=already_claimed)
         RoomHold.objects.filter(user=user, hotel=hotel, is_active=True).update(is_active=False)
         self.inventory.ensure_available(hotel, quote.selection)
         hold, _ = RoomHold.objects.update_or_create(quote=quote, defaults={
@@ -192,6 +204,11 @@ class BookingService:
             if requirements:
                 message = 'Mã này yêu cầu ' + ' và '.join(requirements) + '.'
                 raise BookingError(message, code='promotion_not_eligible', fields={'promotion_code': message})
+            current_promotion = price.get('promotion') or {}
+            already_claimed = (isinstance(current_promotion, dict)
+                and hold.quote.hotel_id == hold.hotel_id
+                and type(current_promotion.get('id')) is int and current_promotion['id'] == promotion.pk)
+            require_promotion_capacity(promotion, already_claimed=already_claimed, exclude_hold_id=hold.hold_id)
             discount = (int((Decimal(subtotal) * Decimal(promotion.discount_value) / 100)
                             .quantize(Decimal('1'), rounding=ROUND_HALF_UP))
                         if promotion.discount_type == Promotion.TYPE_PERCENTAGE else promotion.discount_value)

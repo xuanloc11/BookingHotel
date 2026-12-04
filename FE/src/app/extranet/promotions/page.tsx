@@ -13,15 +13,16 @@ import {
 } from "@/lib/api/vendorApi";
 import { BackendApiError } from "@/lib/api/backend";
 
-type PromotionStatus = "active" | "upcoming" | "ended" | "paused";
+type PromotionStatus = "active" | "upcoming" | "ended" | "paused" | "exhausted";
 type StatusFilter = "all" | PromotionStatus;
 type PromotionFormState = Omit<VendorPromotionInput,
-  "discount_value" | "min_nights" | "min_subtotal" | "stay_start_date" | "stay_end_date"> & {
+  "discount_value" | "min_nights" | "min_subtotal" | "stay_start_date" | "stay_end_date" | "usage_limit"> & {
   discount_value: string;
   min_nights: string;
   min_subtotal: string;
   stay_start_date: string;
   stay_end_date: string;
+  usage_limit: string;
 };
 
 const EMPTY_FORM: PromotionFormState = {
@@ -33,6 +34,7 @@ const EMPTY_FORM: PromotionFormState = {
   min_subtotal: "0",
   stay_start_date: "",
   stay_end_date: "",
+  usage_limit: "",
   start_date: "",
   end_date: "",
   is_active: true,
@@ -43,6 +45,7 @@ const STATUS_LABELS: Record<PromotionStatus, string> = {
   upcoming: "Sắp diễn ra",
   ended: "Đã kết thúc",
   paused: "Đang tạm dừng",
+  exhausted: "Hết lượt",
 };
 
 const STATUS_STYLES: Record<PromotionStatus, string> = {
@@ -50,6 +53,7 @@ const STATUS_STYLES: Record<PromotionStatus, string> = {
   upcoming: "bg-primary-subtle text-primary",
   ended: "bg-secondary-subtle text-secondary",
   paused: "bg-warning-subtle text-warning-emphasis",
+  exhausted: "bg-danger-subtle text-danger",
 };
 
 function localDateKey(date = new Date()): string {
@@ -64,7 +68,13 @@ function getPromotionStatus(promotion: VendorPromotion, today: string): Promotio
   if (!promotion.is_active) return "paused";
   if (promotion.start_date && promotion.start_date > today) return "upcoming";
   if (promotion.end_date && promotion.end_date < today) return "ended";
+  if (remainingPromotionUses(promotion) === 0) return "exhausted";
   return "active";
+}
+
+function remainingPromotionUses(promotion: VendorPromotion): number | null {
+  if (promotion.usage_limit == null) return null;
+  return promotion.remaining_uses ?? Math.max(0, promotion.usage_limit - promotion.usage_count - (promotion.reserved_count ?? 0));
 }
 
 function formatDate(value: string | null): string {
@@ -162,6 +172,7 @@ export default function ExtranetPromotions() {
       discount_value: String(promotion.discount_value), min_nights: String(promotion.min_nights ?? 1),
       min_subtotal: String(promotion.min_subtotal ?? 0), start_date: promotion.start_date || "",
       stay_start_date: promotion.stay_start_date ?? "", stay_end_date: promotion.stay_end_date ?? "",
+      usage_limit: promotion.usage_limit == null ? "" : String(promotion.usage_limit),
       end_date: promotion.end_date || "", is_active: promotion.is_active });
     setFormError(null);
     setFieldErrors({});
@@ -187,6 +198,7 @@ export default function ExtranetPromotions() {
     upcoming: statuses.filter((status) => status === "upcoming").length,
     ended: statuses.filter((status) => status === "ended").length,
     paused: statuses.filter((status) => status === "paused").length,
+    exhausted: statuses.filter((status) => status === "exhausted").length,
   }), [statuses]);
   const filteredPromotions = useMemo(() => {
     const normalizedQuery = query.trim().normalize("NFC").toLocaleLowerCase("vi-VN");
@@ -216,9 +228,11 @@ export default function ExtranetPromotions() {
 
     const minNights = integerInput(form.min_nights, 1, 30);
     const minSubtotal = integerInput(form.min_subtotal, 0, 1_000_000_000);
+    const usageLimit = form.usage_limit === "" ? null : integerInput(form.usage_limit, 1, 1_000_000);
     const conditionErrors: Record<string, string> = {};
     if (minNights === undefined) conditionErrors.min_nights = "Nhập số nguyên từ 1 đến 30 đêm.";
     if (minSubtotal === undefined) conditionErrors.min_subtotal = "Nhập số nguyên từ 0 đến 1.000.000.000 VND.";
+    if (usageLimit === undefined) conditionErrors.usage_limit = "Nhập số nguyên từ 1 đến 1.000.000 lượt hoặc để trống để không giới hạn.";
     if (form.stay_start_date && !validDateInput(form.stay_start_date)) {
       conditionErrors.stay_start_date = "Chọn ngày nhận phòng hợp lệ.";
     }
@@ -229,7 +243,7 @@ export default function ExtranetPromotions() {
       !conditionErrors.stay_start_date && !conditionErrors.stay_end_date && form.stay_end_date <= form.stay_start_date) {
       conditionErrors.stay_end_date = "Ngày trả phòng muộn nhất phải sau ngày nhận phòng sớm nhất.";
     }
-    if (minNights === undefined || minSubtotal === undefined || Object.keys(conditionErrors).length > 0) {
+    if (minNights === undefined || minSubtotal === undefined || usageLimit === undefined || Object.keys(conditionErrors).length > 0) {
       setFieldErrors(conditionErrors);
       setFormError("Vui lòng kiểm tra điều kiện áp dụng.");
       return;
@@ -244,6 +258,7 @@ export default function ExtranetPromotions() {
       min_subtotal: minSubtotal,
       stay_start_date: form.stay_start_date || null,
       stay_end_date: form.stay_end_date || null,
+      usage_limit: usageLimit,
     };
 
     saveInFlight.current = true;
@@ -317,6 +332,7 @@ export default function ExtranetPromotions() {
     { value: "upcoming", label: `Sắp diễn ra (${statusCounts.upcoming})` },
     { value: "ended", label: `Đã kết thúc (${statusCounts.ended})` },
     { value: "paused", label: `Tạm dừng (${statusCounts.paused})` },
+    { value: "exhausted", label: `Hết lượt (${statusCounts.exhausted})` },
   ];
 
   return (
@@ -514,7 +530,23 @@ export default function ExtranetPromotions() {
                       {fieldError("stay_end_date")}
                       <div className="form-text" id="promotion-stay-end-date-help">Để trống nếu không giới hạn ngày trả phòng. Khách phải trả phòng vào hoặc trước ngày này.</div>
                     </div>
-                    <div className="col-12">
+                    <div className="col-12 col-md-6">
+                      <label className="form-label" htmlFor="promotion-usage-limit">Giới hạn lượt dùng</label>
+                      <input
+                        className="form-control form-control-lg"
+                        id="promotion-usage-limit"
+                        {...inputAccessibility("usage_limit", "promotion-usage-limit-help promotion-usage-reservation-help")}
+                        min={1}
+                        max={1_000_000}
+                        onChange={(event) => setForm((current) => ({ ...current, usage_limit: event.target.value }))}
+                        step={1}
+                        type="number"
+                        value={form.usage_limit}
+                      />
+                      {fieldError("usage_limit")}
+                      <div className="form-text" id="promotion-usage-limit-help">Để trống để không giới hạn. Nếu có, nhập số nguyên từ 1 đến 1.000.000 lượt.</div>
+                    </div>
+                    <div className="col-12 col-md-6 d-flex flex-column justify-content-center">
                       <div className="form-check form-switch">
                         <input
                           checked={form.is_active}
@@ -527,6 +559,9 @@ export default function ExtranetPromotions() {
                         <label className="form-check-label" htmlFor="promotion-active">Kích hoạt chương trình</label>
                       </div>
                       {fieldError("is_active")}
+                    </div>
+                    <div className="col-12">
+                      <p className="form-text mt-0 mb-0" id="promotion-usage-reservation-help">Khi khách áp mã, hệ thống giữ một lượt đến khi lượt giữ phòng hết hạn hoặc khách bỏ/đổi mã. Đặt phòng thành công dùng một lượt; hủy đơn không trả lại lượt. Giảm giới hạn chỉ ảnh hưởng lần áp mã mới, các lượt giữ đã chấp nhận vẫn được dùng để đặt phòng.</p>
                     </div>
                     <div className="col-12 d-flex flex-column flex-sm-row justify-content-end gap-2">
                       <button
@@ -673,7 +708,18 @@ export default function ExtranetPromotions() {
                               ) : null}
                             </td>
                             <td className="text-nowrap">{formatDate(promotion.start_date)} – {formatDate(promotion.end_date)}</td>
-                            <td>{promotion.usage_count.toLocaleString("vi-VN")} lượt</td>
+                            <td className="text-wrap">
+                              <div>{promotion.usage_count.toLocaleString("vi-VN")} lượt</div>
+                              {promotion.usage_limit == null ? (
+                                <div className="small text-muted mt-1">Không giới hạn lượt dùng</div>
+                              ) : (
+                                <>
+                                  <div className="small text-muted mt-1">Giới hạn {promotion.usage_limit.toLocaleString("vi-VN")} lượt</div>
+                                  <div className="small text-muted">Đang giữ {(promotion.reserved_count ?? 0).toLocaleString("vi-VN")} lượt</div>
+                                  <div className="small text-muted">Còn {remainingPromotionUses(promotion)?.toLocaleString("vi-VN")} lượt</div>
+                                </>
+                              )}
+                            </td>
                             <td><span className={`badge ${STATUS_STYLES[status]}`}>{STATUS_LABELS[status]}</span></td>
                             <td className="text-end">
                               <div className="d-flex flex-wrap justify-content-end gap-2">

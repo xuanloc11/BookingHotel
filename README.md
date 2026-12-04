@@ -116,6 +116,7 @@ Tiền API luôn là VND và trạng thái là mã ổn định (`pending`, `con
 - `min_subtotal`: tổng tiền phòng tối thiểu của cả đơn trước giảm giá và thuế, số nguyên VND từ 0 đến 1.000.000.000, mặc định 0. Giá trị 0 không yêu cầu mức tiền tối thiểu.
 - `stay_start_date`: ngày nhận phòng sớm nhất, định dạng `YYYY-MM-DD` hoặc `null`, mặc định `null` (không giới hạn).
 - `stay_end_date`: ngày trả phòng muộn nhất, cùng định dạng hoặc `null`, mặc định `null`. Khách phải trả phòng vào hoặc trước ngày này. Cho phép đặt riêng một mốc; khi có cả hai, ngày trả phải sau ngày nhận.
+- `usage_limit`: tổng lượt dùng tối đa, số nguyên từ 1 đến 1.000.000 hoặc `null` để không giới hạn; mã cũ và mã tạo không gửi trường này mặc định `null`. Chuỗi số, boolean, số thực và giá trị ngoài biên bị từ chối. PATCH không gửi trường giữ nguyên giới hạn, gửi `null` để bỏ giới hạn.
 
 PATCH giữ nguyên trường không gửi. Hai trường số từ chối `null`, chuỗi số, boolean và số thực; hai trường ngày cho phép `null` để xóa mốc, từ chối chuỗi trống, ngày không tồn tại hoặc khác định dạng chuẩn. Khi sửa riêng một mốc, server kiểm tra với mốc còn lại đang lưu. Migration `0017` thêm điều kiện số; `0018` thêm hai mốc ngày mặc định `null` và ràng buộc thứ tự tại database, giữ nguyên mức giảm và số lượt dùng.
 
@@ -125,9 +126,15 @@ Khi khách áp mã qua `POST /api/holds/{hold_id}/promotion/`, server kiểm tra
 
 Điều kiện được kiểm tra lúc áp mã. Nếu đối tác sửa điều kiện sau khi khách đã nhận báo giá giảm, đơn tạo từ báo giá còn hiệu lực vẫn dùng giá đã chấp nhận. Gửi lại cùng yêu cầu đặt phòng không tăng lượt dùng lần nữa.
 
+Với mã có hạn mức, áp mã thành công giữ một lượt trong thời hạn giữ phòng hiện tại. Một lượt tương ứng một đơn, không nhân số phòng hoặc số đêm. API đối tác trả `usage_count` (đã tạo đơn), `reserved_count` (đang giữ) và `remaining_uses` (còn có thể áp, `null` khi không giới hạn); đây là các trường chỉ đọc. Khi hết lượt khả dụng, áp mã trả `400`, `code: promotion_exhausted` và lỗi `promotion_code`, giữ nguyên giá, mã cũ, phòng và thời hạn. Áp lại cùng mã trên lượt giữ còn hiệu lực không cần lượt thứ hai. Danh sách đối tác có trạng thái và bộ lọc **Hết lượt**.
+
+Bỏ/đổi mã, giải phóng hoặc hết hạn giữ phòng trả lại lượt đang giữ. Tạo đơn chuyển lượt giữ thành lượt đã dùng đúng một lần; gửi lại yêu cầu không tăng thêm, hủy đơn không hoàn lượt. Khóa khách sạn tuần tự hóa việc nhận lượt cuối cùng với áp mã, giữ phòng, tạo đơn và sửa mã. Dùng lại báo giá giảm sau khi đã giải phóng phòng phải xin lượt mới; không được dùng báo giá đã bỏ để vượt hạn mức. Báo giá của mã đã xóa không được giữ phòng lại, còn lượt giữ đã chấp nhận vẫn được đặt đúng giá.
+
+Đối tác có thể hạ giới hạn dưới số đã dùng/đang giữ; hệ thống chặn lượt áp mới và vẫn thực hiện các lượt giữ đã chấp nhận. Vì vậy số đã dùng có thể vượt giới hạn mới sau khi các lượt giữ đó tạo đơn. Xóa rồi tạo lại cùng code là mã mới, không nhận lượt dùng của mã cũ. Migration `0019` thêm giới hạn mặc định `null` cùng ràng buộc database, không thay số lượt đã dùng.
+
 ## Lưu ý khi triển khai bản nâng cấp
 
-- Triển khai frontend và API cùng phiên bản, chạy migration đến `0018` trên staging trước. Có backup trước khi migrate production. Các cột mới bổ sung, không tự chuyển đổi hoặc xóa lịch sử đơn/tiền.
+- Triển khai frontend và API cùng phiên bản, chạy migration đến `0019` trên staging trước. Có backup trước khi migrate production. Các cột mới bổ sung, không tự chuyển đổi hoặc xóa lịch sử đơn/tiền.
 - Xác thực mới dùng session; token JavaScript cũ không được chấp nhận. Người dùng cần đăng nhập lại sau nâng cấp.
 - `RoomAvailability.total_rooms=NULL` biểu thị dòng tồn cũ đã trừ booking. Service giữ số còn lại này và chỉ trừ thêm đơn mới/hold, tránh trừ hai lần. Khi đối tác lưu lịch mới, họ xác nhận tổng lượng phòng được cấp; server kiểm tra không thấp hơn phòng đang giữ/đặt.
 - Chạy worker `npm run worker` hoặc `python BE/manage.py process_notifications --watch`. Sự kiện được lưu cùng transaction đặt phòng; email lỗi có retry, tối đa 10 lần. Theo dõi các dòng outbox chưa gửi/hết lượt retry. Backend Resend dùng idempotency key để hạn chế email lặp.

@@ -17,6 +17,7 @@ from app.services.booking_service import BookingService
 from app.services.inventory_service import InventoryService
 from app.services.booking_validation import integer, text
 from app.services.errors import BookingError
+from app.services.promotion_service import promotion_hold_counts
 
 
 def _is_vendor(user) -> bool:
@@ -373,11 +374,11 @@ def reply_review(request, user, review_id: int):
 
 PROMOTION_EDITABLE_FIELDS = frozenset({
     'code', 'name', 'discount_type', 'discount_value', 'min_nights', 'min_subtotal',
-    'start_date', 'end_date', 'stay_start_date', 'stay_end_date', 'is_active',
+    'start_date', 'end_date', 'stay_start_date', 'stay_end_date', 'usage_limit', 'is_active',
 })
 
 
-def _serialize_promotion(promotion):
+def _serialize_promotion(promotion, *, reserved_count=0):
     return {
         'id': promotion.id,
         'code': promotion.code,
@@ -391,6 +392,10 @@ def _serialize_promotion(promotion):
         'start_date': promotion.start_date.isoformat() if promotion.start_date else None,
         'end_date': promotion.end_date.isoformat() if promotion.end_date else None,
         'usage_count': promotion.usage_count,
+        'usage_limit': promotion.usage_limit,
+        'reserved_count': reserved_count,
+        'remaining_uses': (None if promotion.usage_limit is None
+                           else max(0, promotion.usage_limit - promotion.usage_count - reserved_count)),
         'is_active': promotion.is_active,
     }
 
@@ -408,6 +413,9 @@ def _promotion_values(payload):
                               maximum=100 if discount_type == Promotion.TYPE_PERCENTAGE else 1_000_000_000)
     min_nights = integer(payload.get('min_nights', 1), 'min_nights', minimum=1, maximum=30)
     min_subtotal = integer(payload.get('min_subtotal', 0), 'min_subtotal', minimum=0, maximum=1_000_000_000)
+    usage_limit = payload.get('usage_limit')
+    if usage_limit is not None:
+        usage_limit = integer(usage_limit, 'usage_limit', minimum=1, maximum=1_000_000)
 
     def promotion_date(field, *, optional=False):
         value = payload.get(field)
@@ -435,6 +443,7 @@ def _promotion_values(payload):
         raise BookingError('Trạng thái khuyến mãi không hợp lệ.', fields={'is_active': 'Cần giá trị bật hoặc tắt.'})
     return {'code': code, 'name': name, 'discount_type': discount_type, 'discount_value': discount_value,
             'min_nights': min_nights, 'min_subtotal': min_subtotal,
+            'usage_limit': usage_limit,
             'stay_start_date': stay_start_date, 'stay_end_date': stay_end_date,
             'start_date': start_date, 'end_date': end_date, 'is_active': is_active}
 
@@ -458,8 +467,15 @@ def manage_promotions(request, user):
         return _json_error('Hotel not found.', status=404)
 
     if request.method == 'GET':
-        promotions = Promotion.objects.filter(hotel=hotel).order_by('-created_at', '-pk')
-        return JsonResponse({'promotions': [_serialize_promotion(promotion) for promotion in promotions]})
+        with transaction.atomic():
+            # Keep usage_count and current hold claims in one snapshot of hotel-locked writes.
+            hotel = InventoryService().lock_hotel(hotel.pk, approved=False)
+            if hotel.owner_id != user.pk:
+                return _json_error('Hotel not found.', status=404)
+            reserved = promotion_hold_counts(hotel.pk)
+            promotions = Promotion.objects.filter(hotel=hotel).order_by('-created_at', '-pk')
+            return JsonResponse({'promotions': [_serialize_promotion(promotion, reserved_count=reserved.get(promotion.pk, 0))
+                                                for promotion in promotions]})
 
     values = _promotion_values(_parse_json_body(request))
     with transaction.atomic():
@@ -511,7 +527,9 @@ def delete_promotion(request, user, promo_id: int):
             if _promotion_code_exists(hotel, values['code'], exclude_id=promo.pk):
                 raise _duplicate_promotion_code() from None
             raise
-        return JsonResponse({'message': 'Promotion updated.', 'id': promo.id, 'promotion': _serialize_promotion(promo)})
+        reserved = promotion_hold_counts(hotel.pk).get(promo.pk, 0)
+        return JsonResponse({'message': 'Promotion updated.', 'id': promo.id,
+                             'promotion': _serialize_promotion(promo, reserved_count=reserved)})
 
 @require_http_methods(['GET'])
 @vendor_required

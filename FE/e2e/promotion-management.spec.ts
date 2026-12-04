@@ -214,19 +214,20 @@ test("editing prefills the selected promotion and saves only editable fields wit
     }
     // A queued submit can bypass a disabled button; it must still be ignored.
     await form.locator("form").evaluate((element) => (element as HTMLFormElement).requestSubmit());
-    await expect(promotionRow(page).getByRole("cell").nth(4)).toHaveText("7 lượt");
+    await expect(promotionRow(page).getByRole("cell").nth(4).getByText("7 lượt", { exact: true })).toBeVisible();
     expect(state.patches).toEqual([{ id: firstPromotion.id, body: {
       code: updated.code, name: updated.name, discount_type: updated.discount_type,
       discount_value: updated.discount_value, start_date: updated.start_date,
       end_date: updated.end_date, is_active: updated.is_active,
       min_nights: 1, min_subtotal: 0,
       stay_start_date: null, stay_end_date: null,
+      usage_limit: null,
     } }]);
     releasePatch.resolve();
     const row = promotionRow(page, updated.code);
     await expect(row).toContainText(updated.name);
     await expect(row.getByRole("cell").nth(2)).toContainText("150.000 ₫");
-    await expect(row.getByRole("cell").nth(4)).toHaveText("8 lượt");
+    await expect(row.getByRole("cell").nth(4).getByText("8 lượt", { exact: true })).toBeVisible();
     await expect(row).toContainText("Đang tạm dừng");
     await expect(form).toBeHidden();
     await expect(promotionRow(page)).toHaveCount(0);
@@ -259,7 +260,7 @@ test("a rejected edit keeps the complete draft and renders the server error insi
   await expectPrefilled(form, draft);
   await expect(form.getByRole("button", { name: "Lưu thay đổi", exact: true })).toBeEnabled();
   await expect(promotionRow(page)).toContainText(firstPromotion.name);
-  await expect(promotionRow(page).getByRole("cell").nth(4)).toHaveText("7 lượt");
+  await expect(promotionRow(page).getByRole("cell").nth(4).getByText("7 lượt", { exact: true })).toBeVisible();
   expect(state.patches).toHaveLength(1);
   expect(state.creates).toHaveLength(0);
   expect(state.deletes).toHaveLength(0);
@@ -370,7 +371,7 @@ test("pause and resume wait for the server and lock competing row actions withou
     await resumeButton(page).click();
     await expect(pauseButton(page)).toBeEnabled();
     await expect(row).toContainText("Đang diễn ra");
-    await expect(row.getByRole("cell").nth(4)).toHaveText("7 lượt");
+    await expect(row.getByRole("cell").nth(4).getByText("7 lượt", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Đang diễn ra (1)", exact: true })).toBeVisible();
     await expect(form.getByRole("button", { name: "Tạo khuyến mãi", exact: true })).toBeEnabled();
     await page.waitForLoadState("networkidle");

@@ -16,6 +16,9 @@ export interface VendorPromotion {
   min_subtotal?: number;
   stay_start_date?: string | null;
   stay_end_date?: string | null;
+  usage_limit?: number | null;
+  reserved_count?: number;
+  remaining_uses?: number | null;
   start_date: string | null;
   end_date: string | null;
   usage_count: number;
@@ -31,6 +34,7 @@ export interface VendorPromotionInput {
   min_subtotal?: number;
   stay_start_date?: string | null;
   stay_end_date?: string | null;
+  usage_limit?: number | null;
   start_date: string;
   end_date: string;
   is_active: boolean;
