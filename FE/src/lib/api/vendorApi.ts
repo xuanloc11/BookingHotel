@@ -49,6 +49,13 @@ export async function deleteVendorPromotion(promotionId: number) {
   );
 }
 
+export function updateVendorPromotion(promotionId: number, data: Partial<VendorPromotionInput>) {
+  return fetchBackendJson<{ message: string; id: number; promotion: VendorPromotion }>(
+    `/vendor/promotions/${promotionId}/`,
+    getAuthOptions({ method: "PATCH", body: data }),
+  );
+}
+
 export async function getExtranetDashboard(period: string = 'all', startDate?: string, endDate?: string) {
   const params = new URLSearchParams({ period });
   if (startDate) params.append('start_date', startDate);

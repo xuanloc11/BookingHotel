@@ -371,28 +371,26 @@ def reply_review(request, user, review_id: int):
     
     return JsonResponse({'message': 'Reply submitted successfully.'})
 
-@require_http_methods(['GET', 'POST'])
-@vendor_required
-def manage_promotions(request, user):
-    hotel = getattr(user, 'owned_hotel', None)
-    if not hotel:
-        return _json_error('Hotel not found.', status=404)
-        
-    if request.method == 'GET':
-        promotions = Promotion.objects.filter(hotel=hotel).order_by('-created_at')
-        return JsonResponse({'promotions': [{
-            'id': p.id,
-            'code': p.code,
-            'name': p.name,
-            'discount_type': p.discount_type,
-            'discount_value': p.discount_value,
-            'start_date': p.start_date.isoformat() if p.start_date else None,
-            'end_date': p.end_date.isoformat() if p.end_date else None,
-            'usage_count': p.usage_count,
-            'is_active': p.is_active,
-        } for p in promotions]})
-        
-    payload = _parse_json_body(request)
+PROMOTION_EDITABLE_FIELDS = frozenset({
+    'code', 'name', 'discount_type', 'discount_value', 'start_date', 'end_date', 'is_active',
+})
+
+
+def _serialize_promotion(promotion):
+    return {
+        'id': promotion.id,
+        'code': promotion.code,
+        'name': promotion.name,
+        'discount_type': promotion.discount_type,
+        'discount_value': promotion.discount_value,
+        'start_date': promotion.start_date.isoformat() if promotion.start_date else None,
+        'end_date': promotion.end_date.isoformat() if promotion.end_date else None,
+        'usage_count': promotion.usage_count,
+        'is_active': promotion.is_active,
+    }
+
+
+def _promotion_values(payload):
     code = text(payload.get('code'), 'code', maximum=50)
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', code):
         raise BookingError('Mã khuyến mãi không hợp lệ.', fields={'code': 'Chỉ dùng chữ cái, số, dấu gạch ngang hoặc gạch dưới.'})
@@ -421,37 +419,83 @@ def manage_promotions(request, user):
     is_active = payload.get('is_active', True)
     if not isinstance(is_active, bool):
         raise BookingError('Trạng thái khuyến mãi không hợp lệ.', fields={'is_active': 'Cần giá trị bật hoặc tắt.'})
-    if Promotion.objects.filter(hotel=hotel, code__iexact=code).exists():
-        raise BookingError('Mã khuyến mãi đã tồn tại.', fields={'code': 'Hãy chọn một mã khác.'})
+    return {'code': code, 'name': name, 'discount_type': discount_type, 'discount_value': discount_value,
+            'start_date': start_date, 'end_date': end_date, 'is_active': is_active}
 
-    try:
-        with transaction.atomic():
-            promo = Promotion.objects.create(
-                hotel=hotel,
-                code=code,
-                name=name,
-                discount_type=discount_type,
-                discount_value=discount_value,
-                start_date=start_date,
-                end_date=end_date,
-                is_active=is_active,
-            )
-    except IntegrityError:
-        if Promotion.objects.filter(hotel=hotel, code__iexact=code).exists():
-            raise BookingError('Mã khuyến mãi đã tồn tại.', fields={'code': 'Hãy chọn một mã khác.'}) from None
-        raise
+
+def _promotion_code_exists(hotel, code, *, exclude_id=None):
+    promotions = Promotion.objects.filter(hotel=hotel, code__iexact=code)
+    if exclude_id is not None:
+        promotions = promotions.exclude(pk=exclude_id)
+    return promotions.exists()
+
+
+def _duplicate_promotion_code():
+    return BookingError('Mã khuyến mãi đã tồn tại.', fields={'code': 'Hãy chọn một mã khác.'})
+
+
+@require_http_methods(['GET', 'POST'])
+@vendor_required
+def manage_promotions(request, user):
+    hotel = getattr(user, 'owned_hotel', None)
+    if not hotel:
+        return _json_error('Hotel not found.', status=404)
+
+    if request.method == 'GET':
+        promotions = Promotion.objects.filter(hotel=hotel).order_by('-created_at', '-pk')
+        return JsonResponse({'promotions': [_serialize_promotion(promotion) for promotion in promotions]})
+
+    values = _promotion_values(_parse_json_body(request))
+    with transaction.atomic():
+        # Checkout takes the same property lock before reading a promotion snapshot.
+        hotel = get_object_or_404(Hotel.objects.select_for_update(), pk=hotel.pk, owner=user)
+        if _promotion_code_exists(hotel, values['code']):
+            raise _duplicate_promotion_code()
+        try:
+            with transaction.atomic():
+                promo = Promotion.objects.create(hotel=hotel, **values)
+        except IntegrityError:
+            if _promotion_code_exists(hotel, values['code']):
+                raise _duplicate_promotion_code() from None
+            raise
     return JsonResponse({'message': 'Promotion created.', 'id': promo.id})
 
-@require_http_methods(['DELETE'])
+
+@require_http_methods(['DELETE', 'PATCH'])
 @vendor_required
 def delete_promotion(request, user, promo_id: int):
     hotel = getattr(user, 'owned_hotel', None)
     if not hotel:
         return _json_error('Hotel not found.', status=404)
-        
-    promo = get_object_or_404(Promotion, id=promo_id, hotel=hotel)
-    promo.delete()
-    return JsonResponse({'message': 'Promotion deleted.'})
+
+    with transaction.atomic():
+        hotel = get_object_or_404(Hotel.objects.select_for_update(), pk=hotel.pk, owner=user)
+        promo = get_object_or_404(Promotion, id=promo_id, hotel=hotel)
+        if request.method == 'DELETE':
+            promo.delete()
+            return JsonResponse({'message': 'Promotion deleted.'})
+
+        payload = _parse_json_body(request)
+        unknown_fields = payload.keys() - PROMOTION_EDITABLE_FIELDS
+        if not payload or unknown_fields:
+            raise BookingError('Chỉ cập nhật các trường khuyến mãi được phép.',
+                fields={field: 'Không được cập nhật trường này.' for field in sorted(unknown_fields)}
+                       or {'promotion': 'Cần ít nhất một trường cần cập nhật.'})
+        current = _serialize_promotion(promo)
+        merged = {field: current[field] for field in PROMOTION_EDITABLE_FIELDS}
+        values = _promotion_values({**merged, **payload})
+        if _promotion_code_exists(hotel, values['code'], exclude_id=promo.pk):
+            raise _duplicate_promotion_code()
+        try:
+            with transaction.atomic():
+                for field, value in values.items():
+                    setattr(promo, field, value)
+                promo.save(update_fields=list(values))
+        except IntegrityError:
+            if _promotion_code_exists(hotel, values['code'], exclude_id=promo.pk):
+                raise _duplicate_promotion_code() from None
+            raise
+        return JsonResponse({'message': 'Promotion updated.', 'id': promo.id, 'promotion': _serialize_promotion(promo)})
 
 @require_http_methods(['GET'])
 @vendor_required

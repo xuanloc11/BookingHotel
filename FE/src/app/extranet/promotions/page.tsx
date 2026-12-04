@@ -6,10 +6,12 @@ import {
   createVendorPromotion,
   deleteVendorPromotion,
   getVendorPromotions,
+  updateVendorPromotion,
   type PromotionDiscountType,
   type VendorPromotion,
   type VendorPromotionInput,
 } from "@/lib/api/vendorApi";
+import { BackendApiError } from "@/lib/api/backend";
 
 type PromotionStatus = "active" | "upcoming" | "ended" | "paused";
 type StatusFilter = "all" | PromotionStatus;
@@ -42,10 +44,11 @@ const STATUS_STYLES: Record<PromotionStatus, string> = {
 };
 
 function localDateKey(date = new Date()): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+  const parts = new Intl.DateTimeFormat("en", {
+    timeZone: "Asia/Ho_Chi_Minh", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(date);
+  const value = (type: string) => parts.find((part) => part.type === type)?.value;
+  return `${value("year")}-${value("month")}-${value("day")}`;
 }
 
 function getPromotionStatus(promotion: VendorPromotion, today: string): PromotionStatus {
@@ -73,10 +76,21 @@ export default function ExtranetPromotions() {
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [togglingId, setTogglingId] = useState<number | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [form, setForm] = useState<PromotionFormState>(EMPTY_FORM);
   const loadSequence = useRef(0);
+  const saveInFlight = useRef(false);
+  const deleteInFlight = useRef(false);
+  const toggleInFlight = useRef(false);
+  const codeInput = useRef<HTMLInputElement>(null);
+  const [today, setToday] = useState(localDateKey);
 
   const loadPromotions = useCallback(async () => {
     const sequence = ++loadSequence.current;
@@ -102,7 +116,43 @@ export default function ExtranetPromotions() {
     };
   }, [loadPromotions]);
 
-  const today = localDateKey();
+  useEffect(() => {
+    if (showForm) codeInput.current?.focus();
+  }, [showForm, editingId]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setToday(localDateKey()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  function closeForm() {
+    setShowForm(false);
+    setEditingId(null);
+    setForm(EMPTY_FORM);
+    setFormError(null);
+    setFieldErrors({});
+  }
+
+  function editPromotion(promotion: VendorPromotion) {
+    if (saveInFlight.current || deleteInFlight.current || toggleInFlight.current) return;
+    setEditingId(promotion.id);
+    setForm({ code: promotion.code, name: promotion.name, discount_type: promotion.discount_type,
+      discount_value: String(promotion.discount_value), start_date: promotion.start_date || "",
+      end_date: promotion.end_date || "", is_active: promotion.is_active });
+    setFormError(null);
+    setFieldErrors({});
+    setActionError(null);
+    setShowForm(true);
+  }
+
+  function inputAccessibility(field: string) {
+    return { "aria-invalid": !!fieldErrors[field],
+      "aria-describedby": fieldErrors[field] ? `promotion-${field}-error` : undefined };
+  }
+
+  function fieldError(field: string) {
+    return fieldErrors[field] ? <p id={`promotion-${field}-error`} className="small text-danger mt-1 mb-0">{fieldErrors[field]}</p> : null;
+  }
   const statuses = useMemo(
     () => promotions.map((promotion) => getPromotionStatus(promotion, today)),
     [promotions, today],
@@ -125,12 +175,15 @@ export default function ExtranetPromotions() {
     });
   }, [promotions, query, statusFilter, today]);
 
-  async function handleCreate(event: FormEvent<HTMLFormElement>) {
+  async function handleSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (saveInFlight.current || toggleInFlight.current || (editingId !== null && deleteInFlight.current)) return;
+    setFormError(null);
+    setFieldErrors({});
     const discountValue = Number(form.discount_value);
     if (!Number.isInteger(discountValue) || discountValue < 1 ||
       (form.discount_type === "percentage" && discountValue > 100)) {
-      toast.error(form.discount_type === "percentage"
+      setFormError(form.discount_type === "percentage"
         ? "Phần trăm giảm giá phải từ 1 đến 100."
         : "Nhập số tiền giảm hợp lệ.");
       return;
@@ -143,23 +196,57 @@ export default function ExtranetPromotions() {
       discount_value: discountValue,
     };
 
+    saveInFlight.current = true;
     setSaving(true);
+    setActionError(null);
+    setActionMessage(null);
+    ++loadSequence.current;
     try {
-      await createVendorPromotion(payload);
-      toast.success("Đã tạo khuyến mãi.");
-      setForm(EMPTY_FORM);
-      setShowForm(false);
+      if (editingId !== null) {
+        const response = await updateVendorPromotion(editingId, payload);
+        setPromotions((current) => current.map((item) => item.id === editingId ? response.promotion : item));
+        setActionMessage("Đã cập nhật khuyến mãi.");
+      } else {
+        await createVendorPromotion(payload);
+        toast.success("Đã tạo khuyến mãi.");
+      }
+      closeForm();
       await loadPromotions();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Không thể tạo khuyến mãi.");
+      setFormError(error instanceof Error ? error.message : "Không thể lưu khuyến mãi.");
+      if (error instanceof BackendApiError) setFieldErrors(error.fields);
+      await loadPromotions();
     } finally {
+      saveInFlight.current = false;
       setSaving(false);
     }
   }
 
+  async function togglePromotion(promotion: VendorPromotion) {
+    if (saveInFlight.current || deleteInFlight.current || toggleInFlight.current || editingId !== null) return;
+    toggleInFlight.current = true;
+    setTogglingId(promotion.id);
+    setActionError(null);
+    setActionMessage(null);
+    ++loadSequence.current;
+    try {
+      const response = await updateVendorPromotion(promotion.id, { is_active: !promotion.is_active });
+      setPromotions((current) => current.map((item) => item.id === promotion.id ? response.promotion : item));
+      setActionMessage(response.promotion.is_active ? "Đã kích hoạt khuyến mãi." : "Đã tạm dừng khuyến mãi.");
+      await loadPromotions();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Không thể cập nhật trạng thái khuyến mãi.");
+      await loadPromotions();
+    } finally {
+      toggleInFlight.current = false;
+      setTogglingId(null);
+    }
+  }
+
   async function handleDelete(promotion: VendorPromotion) {
-    if (deletingId !== null) return;
+    if (deleteInFlight.current || saveInFlight.current || toggleInFlight.current || editingId !== null) return;
     if (!window.confirm(`Xóa chương trình “${promotion.name}” (${promotion.code})?`)) return;
+    deleteInFlight.current = true;
     setDeletingId(promotion.id);
     try {
       await deleteVendorPromotion(promotion.id);
@@ -169,6 +256,7 @@ export default function ExtranetPromotions() {
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Không thể xóa khuyến mãi.");
     } finally {
+      deleteInFlight.current = false;
       setDeletingId(null);
     }
   }
@@ -192,8 +280,8 @@ export default function ExtranetPromotions() {
             </div>
             <button
               className="btn btn-primary d-inline-flex align-items-center justify-content-center"
-              onClick={() => setShowForm((open) => !open)}
-              disabled={saving}
+              onClick={() => { if (showForm) closeForm(); else { setEditingId(null); setShowForm(true); } }}
+              disabled={saving || togglingId !== null}
               type="button"
               aria-expanded={showForm}
               aria-controls="promotion-form"
@@ -210,10 +298,11 @@ export default function ExtranetPromotions() {
           <div className="col-12">
             <section className="card" id="promotion-form" aria-labelledby="promotion-form-title">
               <div className="card-body">
-                <h5 className="card-title mb-1" id="promotion-form-title">Chương trình mới</h5>
-                <p className="text-muted mb-4">Khách có thể nhập mã tại bước đặt phòng. Mã giảm trên tiền phòng trước thuế và phải còn hiệu lực trong ngày đặt.</p>
-                <form onSubmit={handleCreate}>
-                  <fieldset className="border-0 p-0 m-0 w-100" disabled={saving}>
+                <h5 className="card-title mb-1" id="promotion-form-title">{editingId !== null ? "Chỉnh sửa chương trình" : "Chương trình mới"}</h5>
+                <p className="text-muted mb-4">Khách có thể nhập mã tại bước đặt phòng. Mã giảm trên tiền phòng trước thuế và phải còn hiệu lực trong ngày đặt (giờ Việt Nam). Thay đổi chỉ áp dụng cho lần nhập mã tiếp theo; báo giá đã giữ và đơn đã tạo vẫn giữ mức giá cũ.</p>
+                {formError && <div className="alert alert-danger" role="alert">{formError}</div>}
+                <form onSubmit={handleSave}>
+                  <fieldset className="border-0 p-0 m-0 w-100" disabled={saving || togglingId !== null}>
                     <div className="row g-3">
                     <div className="col-12 col-md-6">
                       <label className="form-label" htmlFor="promotion-code">Mã khuyến mãi</label>
@@ -221,6 +310,8 @@ export default function ExtranetPromotions() {
                         autoCapitalize="characters"
                         className="form-control form-control-lg"
                         id="promotion-code"
+                        ref={codeInput}
+                        {...inputAccessibility("code")}
                         maxLength={50}
                         onChange={(event) => setForm((current) => ({ ...current, code: event.target.value }))}
                         pattern="[A-Za-z0-9][A-Za-z0-9_\x2d]*"
@@ -228,6 +319,7 @@ export default function ExtranetPromotions() {
                         required
                         value={form.code}
                       />
+                      {fieldError("code")}
                       <div className="form-text">Dùng chữ cái, số, dấu gạch ngang hoặc gạch dưới.</div>
                     </div>
                     <div className="col-12 col-md-6">
@@ -235,18 +327,21 @@ export default function ExtranetPromotions() {
                       <input
                         className="form-control form-control-lg"
                         id="promotion-name"
+                        {...inputAccessibility("name")}
                         maxLength={255}
                         onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))}
                         placeholder="VD: Ưu đãi mùa hè"
                         required
                         value={form.name}
                       />
+                      {fieldError("name")}
                     </div>
                     <div className="col-12 col-md-6">
                       <label className="form-label" htmlFor="promotion-discount-type">Loại giảm giá</label>
                       <select
                         className="form-select form-select-lg"
                         id="promotion-discount-type"
+                        {...inputAccessibility("discount_type")}
                         onChange={(event) => setForm((current) => ({
                           ...current,
                           discount_type: event.target.value as PromotionDiscountType,
@@ -256,6 +351,7 @@ export default function ExtranetPromotions() {
                         <option value="percentage">Theo phần trăm</option>
                         <option value="fixed">Theo số tiền</option>
                       </select>
+                      {fieldError("discount_type")}
                     </div>
                     <div className="col-12 col-md-6">
                       <label className="form-label" htmlFor="promotion-discount-value">
@@ -264,6 +360,7 @@ export default function ExtranetPromotions() {
                       <input
                         className="form-control form-control-lg"
                         id="promotion-discount-value"
+                        {...inputAccessibility("discount_value")}
                         max={form.discount_type === "percentage" ? 100 : 1000000000}
                         min={1}
                         onChange={(event) => setForm((current) => ({ ...current, discount_value: event.target.value }))}
@@ -272,29 +369,34 @@ export default function ExtranetPromotions() {
                         type="number"
                         value={form.discount_value}
                       />
+                      {fieldError("discount_value")}
                     </div>
                     <div className="col-12 col-md-6">
                       <label className="form-label" htmlFor="promotion-start-date">Ngày bắt đầu</label>
                       <input
                         className="form-control form-control-lg"
                         id="promotion-start-date"
+                        {...inputAccessibility("start_date")}
                         onChange={(event) => setForm((current) => ({ ...current, start_date: event.target.value }))}
                         required
                         type="date"
                         value={form.start_date}
                       />
+                      {fieldError("start_date")}
                     </div>
                     <div className="col-12 col-md-6">
                       <label className="form-label" htmlFor="promotion-end-date">Ngày kết thúc</label>
                       <input
                         className="form-control form-control-lg"
                         id="promotion-end-date"
+                        {...inputAccessibility("end_date")}
                         min={form.start_date || undefined}
                         onChange={(event) => setForm((current) => ({ ...current, end_date: event.target.value }))}
                         required
                         type="date"
                         value={form.end_date}
                       />
+                      {fieldError("end_date")}
                     </div>
                     <div className="col-12">
                       <div className="form-check form-switch">
@@ -302,22 +404,24 @@ export default function ExtranetPromotions() {
                           checked={form.is_active}
                           className="form-check-input"
                           id="promotion-active"
+                          {...inputAccessibility("is_active")}
                           onChange={(event) => setForm((current) => ({ ...current, is_active: event.target.checked }))}
                           type="checkbox"
                         />
                         <label className="form-check-label" htmlFor="promotion-active">Kích hoạt chương trình</label>
                       </div>
+                      {fieldError("is_active")}
                     </div>
                     <div className="col-12 d-flex flex-column flex-sm-row justify-content-end gap-2">
                       <button
                         className="btn btn-light btn-lg"
-                        onClick={() => { setShowForm(false); setForm(EMPTY_FORM); }}
+                        onClick={closeForm}
                         type="button"
                       >
                         Hủy
                       </button>
-                      <button className="btn btn-primary btn-lg" disabled={saving} type="submit">
-                        {saving ? "Đang lưu…" : "Tạo khuyến mãi"}
+                      <button className="btn btn-primary btn-lg" disabled={saving || togglingId !== null} type="submit">
+                        {saving ? "Đang lưu…" : editingId !== null ? "Lưu thay đổi" : "Tạo khuyến mãi"}
                       </button>
                     </div>
                     </div>
@@ -328,6 +432,9 @@ export default function ExtranetPromotions() {
           </div>
         </div>
       ) : null}
+
+      {actionError && <div className="alert alert-danger" role="alert">{actionError}</div>}
+      {actionMessage && <p role="status" className="text-success">{actionMessage}</p>}
 
       <div className="row g-3 mb-3">
         {([
@@ -357,7 +464,7 @@ export default function ExtranetPromotions() {
                 <div className="d-flex flex-column flex-lg-row align-items-stretch align-items-lg-center justify-content-between gap-3">
                   <div>
                     <h5 className="card-title mb-1" id="promotion-list-title">Danh sách chương trình</h5>
-                    <p className="text-muted mb-0">{promotions.length} chương trình khuyến mãi. Lượt dùng tính khi khách gửi đơn thành công, kể cả đơn hủy sau đó.</p>
+                    <p className="text-muted mb-0">{promotions.length} chương trình khuyến mãi. Lượt dùng tính khi khách gửi đơn thành công, kể cả đơn hủy sau đó. Thời hạn theo giờ Việt Nam.</p>
                   </div>
                   <div className="input-group w-100" style={{ maxWidth: "24rem" }}>
                     <label className="visually-hidden" htmlFor="promotion-search">Tìm mã hoặc tên chương trình</label>
@@ -407,7 +514,7 @@ export default function ExtranetPromotions() {
                       : "Thử đổi từ khóa hoặc trạng thái lọc."}
                   </p>
                   {promotions.length === 0 ? (
-                    <button className="btn btn-primary" onClick={() => setShowForm(true)} type="button">Tạo khuyến mãi</button>
+                    <button className="btn btn-primary" onClick={() => setShowForm(true)} disabled={saving || togglingId !== null} type="button">Tạo khuyến mãi</button>
                   ) : null}
                 </div>
               ) : (
@@ -436,15 +543,27 @@ export default function ExtranetPromotions() {
                             <td>{promotion.usage_count.toLocaleString("vi-VN")} lượt</td>
                             <td><span className={`badge ${STATUS_STYLES[status]}`}>{STATUS_LABELS[status]}</span></td>
                             <td className="text-end">
+                              <div className="d-flex flex-wrap justify-content-end gap-2">
+                              <button aria-label={`Sửa khuyến mãi ${promotion.code}`} className="btn btn-outline-primary"
+                                disabled={saving || deletingId !== null || togglingId !== null || editingId !== null}
+                                onClick={() => editPromotion(promotion)} type="button" style={{ minHeight: "2.75rem" }}>Sửa</button>
+                              <button aria-label={`${promotion.is_active ? "Tạm dừng" : "Kích hoạt"} khuyến mãi ${promotion.code}`}
+                                className="btn btn-outline-secondary" aria-busy={togglingId === promotion.id}
+                                disabled={saving || deletingId !== null || togglingId !== null || editingId !== null}
+                                onClick={() => void togglePromotion(promotion)} type="button" style={{ minHeight: "2.75rem" }}>
+                                {togglingId === promotion.id ? "Đang cập nhật…" : promotion.is_active ? "Tạm dừng" : "Kích hoạt"}
+                              </button>
                               <button
                                 aria-label={`Xóa khuyến mãi ${promotion.code}`}
-                                className="btn btn-sm btn-outline-danger"
-                                disabled={deletingId !== null}
+                                className="btn btn-outline-danger"
+                                style={{ minHeight: "2.75rem" }}
+                                disabled={deletingId !== null || saving || togglingId !== null || editingId !== null}
                                 onClick={() => void handleDelete(promotion)}
                                 type="button"
                               >
                                 {deletingId === promotion.id ? "Đang xóa…" : <><i className="ri-delete-bin-line me-1" aria-hidden="true" />Xóa</>}
                               </button>
+                              </div>
                             </td>
                           </tr>
                         );
