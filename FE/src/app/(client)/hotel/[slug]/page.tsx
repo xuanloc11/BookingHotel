@@ -9,7 +9,9 @@ import HotelDetails from "@/components/hotel/HotelDetails";
 import AOSWrap from "@/helper/AOSWrap";
 import Preloader from "@/helper/Preloader";
 import { fetchHotelAvailability, fetchHotelBySlug } from "@/lib/api/hotelApi";
-import { NO_INDEX_METADATA, siteUrl } from "@/lib/seo";
+import { getHotelCanonicalUrl, hotelImageUrl, hotelPlainText } from "@/lib/hotelSeo";
+import { createHotelStructuredData, serializeJsonLd } from "@/lib/hotelStructuredData";
+import { NO_INDEX_METADATA } from "@/lib/seo";
 import type { HotelAvailabilityDay } from "@/types/hotel";
 
 interface HotelDetailsPageProps {
@@ -21,24 +23,9 @@ export const dynamic = "force-dynamic";
 
 const getHotel = cache(fetchHotelBySlug);
 
-function plainText(value: string): string {
-  return value.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
-}
-
 function descriptionSnippet(value: string): string {
   if (value.length <= 160) return value;
   return `${value.slice(0, 157).trimEnd()}...`;
-}
-
-function thumbnailUrl(value: string): string | undefined {
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" || url.protocol === "http:"
-      ? url.href
-      : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 export async function generateMetadata({
@@ -48,20 +35,19 @@ export async function generateMetadata({
 
   try {
     const hotel = await getHotel(slug);
-    const title = plainText(hotel.name);
+    const title = hotelPlainText(hotel.name);
     const location = [hotel.address, hotel.province]
-      .map(plainText)
+      .map(hotelPlainText)
       .filter(Boolean)
       .join(", ");
     const description = descriptionSnippet(
       [
         location ? `${title} tại ${location}.` : `${title}.`,
-        plainText(hotel.description) || "Xem thông tin, tiện nghi và phòng tại khách sạn.",
+        hotelPlainText(hotel.description) || "Xem thông tin, tiện nghi và phòng tại khách sạn.",
       ].join(" "),
     );
-    const canonicalSlug = hotel.slug?.trim() ? hotel.slug : String(hotel.id);
-    const url = siteUrl(`/hotel/${encodeURIComponent(canonicalSlug)}/`);
-    const thumbnail = thumbnailUrl(hotel.thumbnail);
+    const url = getHotelCanonicalUrl(hotel);
+    const thumbnail = hotelImageUrl(hotel.thumbnail);
 
     return {
       title,
@@ -115,6 +101,11 @@ export default async function HotelDetailsPage({
 
     return (
       <AOSWrap>
+        <script
+          id="hotel-structured-data"
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: serializeJsonLd(createHotelStructuredData(hotel)) }}
+        />
         <Preloader />
         <Header />
         <Breadcrumb title={hotel.name} sub_title='Chi tiết khách sạn' subTitleKey='breadcrumb.hotelDetails' imageUrl={hotel.thumbnail} />
