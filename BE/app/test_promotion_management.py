@@ -52,6 +52,7 @@ class PromotionManagementTests(TestCase):
         self.assertEqual(payload['promotion'], listed)
         self.assertEqual(set(payload['promotion']), {'id', 'code', 'name', 'discount_type', 'discount_value',
                                                      'min_nights', 'min_subtotal', 'start_date', 'end_date',
+                                                     'stay_start_date', 'stay_end_date',
                                                      'usage_count', 'is_active'})
 
     def test_full_edit_normalizes_code_and_accepts_fixed_amount(self):

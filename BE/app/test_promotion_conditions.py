@@ -249,6 +249,7 @@ class PromotionConditionMigrationTests(TransactionTestCase):
         before = [('app', '0016_promotion_hotel_code_unique')]
         after = [('app', '0017_promotion_conditions')]
         executor = MigrationExecutor(connection)
+        latest = executor.loader.graph.leaf_nodes()
         try:
             executor.migrate(before)
             historical = executor.loader.project_state(before).apps
@@ -263,4 +264,4 @@ class PromotionConditionMigrationTests(TransactionTestCase):
             self.assertEqual((migrated.min_nights, migrated.min_subtotal), (1, 0))
             self.assertEqual((migrated.discount_value, migrated.usage_count), (100_000, 9))
         finally:
-            MigrationExecutor(connection).migrate(after)
+            MigrationExecutor(connection).migrate(latest)

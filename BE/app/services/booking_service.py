@@ -179,6 +179,10 @@ class BookingService:
         if promotion:
             start, end = validation.stay_dates(hold.quote.selection['check_in'], hold.quote.selection['check_out'])
             requirements = []
+            if promotion.stay_start_date is not None and start < promotion.stay_start_date:
+                requirements.append(f'nhận phòng từ {promotion.stay_start_date.strftime("%d/%m/%Y")}')
+            if promotion.stay_end_date is not None and end > promotion.stay_end_date:
+                requirements.append(f'trả phòng chậm nhất {promotion.stay_end_date.strftime("%d/%m/%Y")}')
             # Stay length is calendar nights, not nights multiplied by room quantity.
             if (end - start).days < promotion.min_nights:
                 requirements.append(f'lưu trú ít nhất {promotion.min_nights} đêm')

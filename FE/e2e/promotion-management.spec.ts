@@ -220,6 +220,7 @@ test("editing prefills the selected promotion and saves only editable fields wit
       discount_value: updated.discount_value, start_date: updated.start_date,
       end_date: updated.end_date, is_active: updated.is_active,
       min_nights: 1, min_subtotal: 0,
+      stay_start_date: null, stay_end_date: null,
     } }]);
     releasePatch.resolve();
     const row = promotionRow(page, updated.code);

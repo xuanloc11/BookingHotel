@@ -110,12 +110,16 @@ Tiền API luôn là VND và trạng thái là mã ổn định (`pending`, `con
 
 ## Điều kiện khuyến mãi
 
-Đối tác tạo/sửa mã tại `/extranet/promotions/` hoặc API `/api/vendor/promotions/` và `PATCH /api/vendor/promotions/{id}/`. Hai trường tùy chọn khi tạo:
+Đối tác tạo/sửa mã tại `/extranet/promotions/` hoặc API `/api/vendor/promotions/` và `PATCH /api/vendor/promotions/{id}/`. Các điều kiện tùy chọn khi tạo:
 
 - `min_nights`: số đêm lưu trú tối thiểu, số nguyên từ 1 đến 30, mặc định 1. Không nhân số đêm với số phòng.
 - `min_subtotal`: tổng tiền phòng tối thiểu của cả đơn trước giảm giá và thuế, số nguyên VND từ 0 đến 1.000.000.000, mặc định 0. Giá trị 0 không yêu cầu mức tiền tối thiểu.
+- `stay_start_date`: ngày nhận phòng sớm nhất, định dạng `YYYY-MM-DD` hoặc `null`, mặc định `null` (không giới hạn).
+- `stay_end_date`: ngày trả phòng muộn nhất, cùng định dạng hoặc `null`, mặc định `null`. Khách phải trả phòng vào hoặc trước ngày này. Cho phép đặt riêng một mốc; khi có cả hai, ngày trả phải sau ngày nhận.
 
-PATCH giữ nguyên trường không gửi; `null`, chuỗi số, boolean và số thực bị từ chối. Migration `0017` thêm giá trị mặc định cho mã cũ và ràng buộc khoảng giá trị tại database, giữ nguyên mức giảm và số lượt dùng.
+PATCH giữ nguyên trường không gửi. Hai trường số từ chối `null`, chuỗi số, boolean và số thực; hai trường ngày cho phép `null` để xóa mốc, từ chối chuỗi trống, ngày không tồn tại hoặc khác định dạng chuẩn. Khi sửa riêng một mốc, server kiểm tra với mốc còn lại đang lưu. Migration `0017` thêm điều kiện số; `0018` thêm hai mốc ngày mặc định `null` và ràng buộc thứ tự tại database, giữ nguyên mức giảm và số lượt dùng.
+
+Khung ngày lưu trú độc lập với `start_date`/`end_date` (thời gian được nhập mã theo ngày Việt Nam). Cả kỳ ở phải nằm trong khung: nhận phòng đúng `stay_start_date` và trả phòng đúng `stay_end_date` đều hợp lệ. Ví dụ mã có ngày trả phòng muộn nhất `2030-01-02` cho phép ở từ `2029-12-31` đến `2030-01-02`, nhưng từ chối trả phòng ngày `2030-01-03`, dù ngày nhận phòng vẫn trong khung. Giao diện giải thích từng mốc và để trống khi không giới hạn.
 
 Khi khách áp mã qua `POST /api/holds/{hold_id}/promotion/`, server kiểm tra số đêm từ ngày nhận/trả phòng đã lưu và tiền phòng gốc trong báo giá. Ví dụ hai phòng lưu trú hai đêm vẫn cần mã cho phép hai đêm; tổng tiền trước thuế thấp hơn mức tối thiểu một đồng sẽ bị từ chối, kể cả tổng sau thuế cao hơn. Mã không đủ điều kiện trả `400`, `code: promotion_not_eligible` và lỗi trường `promotion_code`; giá, mã đang dùng, lượt giữ phòng và thời hạn giữ được giữ nguyên. Bỏ mã vẫn được phép.
 
@@ -123,7 +127,7 @@ Khi khách áp mã qua `POST /api/holds/{hold_id}/promotion/`, server kiểm tra
 
 ## Lưu ý khi triển khai bản nâng cấp
 
-- Triển khai frontend và API cùng phiên bản, chạy migration đến `0017` trên staging trước. Có backup trước khi migrate production. Các cột mới bổ sung, không tự chuyển đổi hoặc xóa lịch sử đơn/tiền.
+- Triển khai frontend và API cùng phiên bản, chạy migration đến `0018` trên staging trước. Có backup trước khi migrate production. Các cột mới bổ sung, không tự chuyển đổi hoặc xóa lịch sử đơn/tiền.
 - Xác thực mới dùng session; token JavaScript cũ không được chấp nhận. Người dùng cần đăng nhập lại sau nâng cấp.
 - `RoomAvailability.total_rooms=NULL` biểu thị dòng tồn cũ đã trừ booking. Service giữ số còn lại này và chỉ trừ thêm đơn mới/hold, tránh trừ hai lần. Khi đối tác lưu lịch mới, họ xác nhận tổng lượng phòng được cấp; server kiểm tra không thấp hơn phòng đang giữ/đặt.
 - Chạy worker `npm run worker` hoặc `python BE/manage.py process_notifications --watch`. Sự kiện được lưu cùng transaction đặt phòng; email lỗi có retry, tối đa 10 lần. Theo dõi các dòng outbox chưa gửi/hết lượt retry. Backend Resend dùng idempotency key để hạn chế email lặp.

@@ -15,10 +15,13 @@ import { BackendApiError } from "@/lib/api/backend";
 
 type PromotionStatus = "active" | "upcoming" | "ended" | "paused";
 type StatusFilter = "all" | PromotionStatus;
-type PromotionFormState = Omit<VendorPromotionInput, "discount_value" | "min_nights" | "min_subtotal"> & {
+type PromotionFormState = Omit<VendorPromotionInput,
+  "discount_value" | "min_nights" | "min_subtotal" | "stay_start_date" | "stay_end_date"> & {
   discount_value: string;
   min_nights: string;
   min_subtotal: string;
+  stay_start_date: string;
+  stay_end_date: string;
 };
 
 const EMPTY_FORM: PromotionFormState = {
@@ -28,6 +31,8 @@ const EMPTY_FORM: PromotionFormState = {
   discount_value: "20",
   min_nights: "1",
   min_subtotal: "0",
+  stay_start_date: "",
+  stay_end_date: "",
   start_date: "",
   end_date: "",
   is_active: true,
@@ -63,9 +68,8 @@ function getPromotionStatus(promotion: VendorPromotion, today: string): Promotio
 }
 
 function formatDate(value: string | null): string {
-  if (!value) return "—";
-  const [year, month, day] = value.split("-").map(Number);
-  return new Date(year, month - 1, day).toLocaleDateString("vi-VN");
+  if (!value || !validDateInput(value)) return "—";
+  return new Date(`${value}T00:00:00Z`).toLocaleDateString("vi-VN", { timeZone: "UTC" });
 }
 
 function formatDiscount(type: PromotionDiscountType, value: number): string {
@@ -79,6 +83,12 @@ function integerInput(value: string, minimum: number, maximum: number): number |
   return Number.isSafeInteger(number) && number >= minimum && number <= maximum
     ? number
     : undefined;
+}
+
+function validDateInput(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value < "0001-01-01" || value > "9999-12-31") return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
 export default function ExtranetPromotions() {
@@ -151,6 +161,7 @@ export default function ExtranetPromotions() {
     setForm({ code: promotion.code, name: promotion.name, discount_type: promotion.discount_type,
       discount_value: String(promotion.discount_value), min_nights: String(promotion.min_nights ?? 1),
       min_subtotal: String(promotion.min_subtotal ?? 0), start_date: promotion.start_date || "",
+      stay_start_date: promotion.stay_start_date ?? "", stay_end_date: promotion.stay_end_date ?? "",
       end_date: promotion.end_date || "", is_active: promotion.is_active });
     setFormError(null);
     setFieldErrors({});
@@ -208,7 +219,17 @@ export default function ExtranetPromotions() {
     const conditionErrors: Record<string, string> = {};
     if (minNights === undefined) conditionErrors.min_nights = "Nhập số nguyên từ 1 đến 30 đêm.";
     if (minSubtotal === undefined) conditionErrors.min_subtotal = "Nhập số nguyên từ 0 đến 1.000.000.000 VND.";
-    if (minNights === undefined || minSubtotal === undefined) {
+    if (form.stay_start_date && !validDateInput(form.stay_start_date)) {
+      conditionErrors.stay_start_date = "Chọn ngày nhận phòng hợp lệ.";
+    }
+    if (form.stay_end_date && !validDateInput(form.stay_end_date)) {
+      conditionErrors.stay_end_date = "Chọn ngày trả phòng hợp lệ.";
+    }
+    if (form.stay_start_date && form.stay_end_date &&
+      !conditionErrors.stay_start_date && !conditionErrors.stay_end_date && form.stay_end_date <= form.stay_start_date) {
+      conditionErrors.stay_end_date = "Ngày trả phòng muộn nhất phải sau ngày nhận phòng sớm nhất.";
+    }
+    if (minNights === undefined || minSubtotal === undefined || Object.keys(conditionErrors).length > 0) {
       setFieldErrors(conditionErrors);
       setFormError("Vui lòng kiểm tra điều kiện áp dụng.");
       return;
@@ -221,6 +242,8 @@ export default function ExtranetPromotions() {
       discount_value: discountValue,
       min_nights: minNights,
       min_subtotal: minSubtotal,
+      stay_start_date: form.stay_start_date || null,
+      stay_end_date: form.stay_end_date || null,
     };
 
     saveInFlight.current = true;
@@ -437,20 +460,21 @@ export default function ExtranetPromotions() {
                       <input
                         className="form-control form-control-lg"
                         id="promotion-start-date"
-                        {...inputAccessibility("start_date")}
+                        {...inputAccessibility("start_date", "promotion-start-date-help")}
                         onChange={(event) => setForm((current) => ({ ...current, start_date: event.target.value }))}
                         required
                         type="date"
                         value={form.start_date}
                       />
                       {fieldError("start_date")}
+                      <div className="form-text" id="promotion-start-date-help">Ngày khách bắt đầu được nhập mã, theo giờ Việt Nam.</div>
                     </div>
                     <div className="col-12 col-md-6">
                       <label className="form-label" htmlFor="promotion-end-date">Ngày kết thúc</label>
                       <input
                         className="form-control form-control-lg"
                         id="promotion-end-date"
-                        {...inputAccessibility("end_date")}
+                        {...inputAccessibility("end_date", "promotion-end-date-help")}
                         min={form.start_date || undefined}
                         onChange={(event) => setForm((current) => ({ ...current, end_date: event.target.value }))}
                         required
@@ -458,6 +482,37 @@ export default function ExtranetPromotions() {
                         value={form.end_date}
                       />
                       {fieldError("end_date")}
+                      <div className="form-text" id="promotion-end-date-help">Ngày cuối khách được nhập mã, độc lập với ngày lưu trú.</div>
+                    </div>
+                    <div className="col-12 col-md-6">
+                      <label className="form-label" htmlFor="promotion-stay-start-date">Nhận phòng từ ngày</label>
+                      <input
+                        className="form-control form-control-lg"
+                        id="promotion-stay-start-date"
+                        {...inputAccessibility("stay_start_date", "promotion-stay-start-date-help")}
+                        min="0001-01-01"
+                        max="9999-12-31"
+                        onChange={(event) => setForm((current) => ({ ...current, stay_start_date: event.target.value }))}
+                        type="date"
+                        value={form.stay_start_date}
+                      />
+                      {fieldError("stay_start_date")}
+                      <div className="form-text" id="promotion-stay-start-date-help">Để trống nếu không giới hạn ngày nhận phòng. Khách nhận phòng đúng ngày này vẫn được áp mã.</div>
+                    </div>
+                    <div className="col-12 col-md-6">
+                      <label className="form-label" htmlFor="promotion-stay-end-date">Trả phòng chậm nhất</label>
+                      <input
+                        className="form-control form-control-lg"
+                        id="promotion-stay-end-date"
+                        {...inputAccessibility("stay_end_date", "promotion-stay-end-date-help")}
+                        min="0001-01-01"
+                        max="9999-12-31"
+                        onChange={(event) => setForm((current) => ({ ...current, stay_end_date: event.target.value }))}
+                        type="date"
+                        value={form.stay_end_date}
+                      />
+                      {fieldError("stay_end_date")}
+                      <div className="form-text" id="promotion-stay-end-date-help">Để trống nếu không giới hạn ngày trả phòng. Khách phải trả phòng vào hoặc trước ngày này.</div>
                     </div>
                     <div className="col-12">
                       <div className="form-check form-switch">
@@ -607,6 +662,15 @@ export default function ExtranetPromotions() {
                                   ? `Tiền phòng từ ${formatDiscount("fixed", promotion.min_subtotal ?? 0)} trước giảm giá và thuế`
                                   : "Không yêu cầu tiền phòng tối thiểu"}
                               </div>
+                              {promotion.stay_start_date ? (
+                                <div className="small text-muted">Nhận phòng từ {formatDate(promotion.stay_start_date)}</div>
+                              ) : null}
+                              {promotion.stay_end_date ? (
+                                <div className="small text-muted">Trả phòng chậm nhất {formatDate(promotion.stay_end_date)}</div>
+                              ) : null}
+                              {!promotion.stay_start_date && !promotion.stay_end_date ? (
+                                <div className="small text-muted">Không giới hạn ngày lưu trú</div>
+                              ) : null}
                             </td>
                             <td className="text-nowrap">{formatDate(promotion.start_date)} – {formatDate(promotion.end_date)}</td>
                             <td>{promotion.usage_count.toLocaleString("vi-VN")} lượt</td>

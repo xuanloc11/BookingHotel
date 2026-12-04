@@ -14,6 +14,8 @@ export interface VendorPromotion {
   discount_value: number;
   min_nights?: number;
   min_subtotal?: number;
+  stay_start_date?: string | null;
+  stay_end_date?: string | null;
   start_date: string | null;
   end_date: string | null;
   usage_count: number;
@@ -27,6 +29,8 @@ export interface VendorPromotionInput {
   discount_value: number;
   min_nights?: number;
   min_subtotal?: number;
+  stay_start_date?: string | null;
+  stay_end_date?: string | null;
   start_date: string;
   end_date: string;
   is_active: boolean;

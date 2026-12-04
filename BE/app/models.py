@@ -257,6 +257,8 @@ class Promotion(models.Model):
 	discount_value = models.PositiveIntegerField(default=0)
 	min_nights = models.PositiveIntegerField(default=1)
 	min_subtotal = models.PositiveIntegerField(default=0)
+	stay_start_date = models.DateField(null=True, blank=True, default=None)
+	stay_end_date = models.DateField(null=True, blank=True, default=None)
 	start_date = models.DateField()
 	end_date = models.DateField()
 	usage_count = models.PositiveIntegerField(default=0)
@@ -270,6 +272,9 @@ class Promotion(models.Model):
 				name='promotion_min_nights_range'),
 			models.CheckConstraint(condition=models.Q(min_subtotal__gte=0, min_subtotal__lte=1_000_000_000),
 				name='promotion_min_subtotal_range'),
+			models.CheckConstraint(condition=(models.Q(stay_start_date__isnull=True)
+				| models.Q(stay_end_date__isnull=True) | models.Q(stay_end_date__gt=models.F('stay_start_date'))),
+				name='promotion_stay_dates_order'),
 		]
 
 	def __str__(self):

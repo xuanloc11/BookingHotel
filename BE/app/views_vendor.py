@@ -373,7 +373,7 @@ def reply_review(request, user, review_id: int):
 
 PROMOTION_EDITABLE_FIELDS = frozenset({
     'code', 'name', 'discount_type', 'discount_value', 'min_nights', 'min_subtotal',
-    'start_date', 'end_date', 'is_active',
+    'start_date', 'end_date', 'stay_start_date', 'stay_end_date', 'is_active',
 })
 
 
@@ -386,6 +386,8 @@ def _serialize_promotion(promotion):
         'discount_value': promotion.discount_value,
         'min_nights': promotion.min_nights,
         'min_subtotal': promotion.min_subtotal,
+        'stay_start_date': promotion.stay_start_date.isoformat() if promotion.stay_start_date else None,
+        'stay_end_date': promotion.stay_end_date.isoformat() if promotion.stay_end_date else None,
         'start_date': promotion.start_date.isoformat() if promotion.start_date else None,
         'end_date': promotion.end_date.isoformat() if promotion.end_date else None,
         'usage_count': promotion.usage_count,
@@ -407,8 +409,10 @@ def _promotion_values(payload):
     min_nights = integer(payload.get('min_nights', 1), 'min_nights', minimum=1, maximum=30)
     min_subtotal = integer(payload.get('min_subtotal', 0), 'min_subtotal', minimum=0, maximum=1_000_000_000)
 
-    def promotion_date(field):
+    def promotion_date(field, *, optional=False):
         value = payload.get(field)
+        if optional and value is None:
+            return None
         try:
             parsed = date.fromisoformat(value)
             if parsed.isoformat() != value:
@@ -421,11 +425,17 @@ def _promotion_values(payload):
     end_date = promotion_date('end_date')
     if end_date < start_date:
         raise BookingError('Khoảng thời gian không hợp lệ.', fields={'end_date': 'Ngày kết thúc phải bằng hoặc sau ngày bắt đầu.'})
+    stay_start_date = promotion_date('stay_start_date', optional=True)
+    stay_end_date = promotion_date('stay_end_date', optional=True)
+    if stay_start_date is not None and stay_end_date is not None and stay_end_date <= stay_start_date:
+        raise BookingError('Khoảng ngày lưu trú không hợp lệ.',
+            fields={'stay_end_date': 'Ngày trả phòng muộn nhất phải sau ngày nhận phòng sớm nhất.'})
     is_active = payload.get('is_active', True)
     if not isinstance(is_active, bool):
         raise BookingError('Trạng thái khuyến mãi không hợp lệ.', fields={'is_active': 'Cần giá trị bật hoặc tắt.'})
     return {'code': code, 'name': name, 'discount_type': discount_type, 'discount_value': discount_value,
             'min_nights': min_nights, 'min_subtotal': min_subtotal,
+            'stay_start_date': stay_start_date, 'stay_end_date': stay_end_date,
             'start_date': start_date, 'end_date': end_date, 'is_active': is_active}
 
 

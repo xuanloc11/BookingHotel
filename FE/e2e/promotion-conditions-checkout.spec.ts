@@ -23,7 +23,7 @@ function futureDate(offset: number) {
   return date.toISOString().slice(0, 10);
 }
 
-test("real promotion conditions reject unchanged quotes and an accepted price survives a later vendor edit", async ({ page, playwright, baseURL }) => {
+test("real promotion conditions and stay windows preserve rejected quotes and honor accepted prices after vendor edits", async ({ page, playwright, baseURL }) => {
   const origin = new URL(baseURL!).origin;
   const vendor = await playwright.request.newContext({ baseURL });
   let promotionId: number | undefined;
@@ -50,9 +50,11 @@ test("real promotion conditions reject unchanged quotes and an accepted price su
     expect(created.status(), await created.text()).toBe(200);
     promotionId = (await created.json()).id;
 
+    const checkIn = futureDate(7);
+    const checkOut = futureDate(9);
     const query = new URLSearchParams({
       hotelId: String(hotel.id), roomSelections: JSON.stringify([{ room_type_id: room!.id, quantity: 1 }]),
-      checkIn: futureDate(7), checkOut: futureDate(9), adults: "2", children: "0", rooms: "1",
+      checkIn, checkOut, adults: "2", children: "0", rooms: "1",
     });
     const holdResponse = page.waitForResponse(response => response.url().endsWith("/api/backend/holds/") && response.request().method() === "POST");
     await page.goto(`/checkout/?${query}`);
@@ -89,7 +91,31 @@ test("real promotion conditions reject unchanged quotes and an accepted price su
     await expect(page.locator("#checkout-promotion-error")).toBeVisible();
     await expect(page.locator("aside dd.fw-bold")).toHaveText(originalTotal);
 
-    const exact = await change(vendor, origin, `vendor/promotions/${promotionId}/`, "PATCH", { min_subtotal: held!.price.subtotal });
+    async function expectUnchangedHold() {
+      const result = await page.request.get(`/api/backend/holds/${held!.hold_id}/`);
+      expect(result.status()).toBe(200);
+      expect(await result.json()).toMatchObject({ quote_id: held!.quote_id, expires_at: held!.expires_at, price: held!.price });
+      await expect(page.locator("aside dd.fw-bold")).toHaveText(originalTotal);
+    }
+    const lateStart = await change(vendor, origin, `vendor/promotions/${promotionId}/`, "PATCH", {
+      min_subtotal: held!.price.subtotal, stay_start_date: futureDate(8), stay_end_date: futureDate(10),
+    });
+    expect(lateStart.status(), await lateStart.text()).toBe(200);
+    expect((await (await apply(400)).json()).code).toBe("promotion_not_eligible");
+    await expect(page.locator("#checkout-promotion-error")).toContainText("nhận phòng từ");
+    await expectUnchangedHold();
+
+    const earlyEnd = await change(vendor, origin, `vendor/promotions/${promotionId}/`, "PATCH", {
+      stay_start_date: checkIn, stay_end_date: futureDate(8),
+    });
+    expect(earlyEnd.status(), await earlyEnd.text()).toBe(200);
+    expect((await (await apply(400)).json()).code).toBe("promotion_not_eligible");
+    await expect(page.locator("#checkout-promotion-error")).toContainText("trả phòng chậm nhất");
+    await expectUnchangedHold();
+
+    const exact = await change(vendor, origin, `vendor/promotions/${promotionId}/`, "PATCH", {
+      stay_start_date: checkIn, stay_end_date: checkOut,
+    });
     expect(exact.status(), await exact.text()).toBe(200);
     const accepted: RoomHoldResponse = await (await apply(200)).json();
     expect(accepted.hold_id).toBe(held!.hold_id);
@@ -99,7 +125,9 @@ test("real promotion conditions reject unchanged quotes and an accepted price su
     await expect(page.getByRole("status").filter({ hasText: `Đã áp dụng mã ${code}` })).toBeVisible();
     const acceptedTotal = await page.locator("aside dd.fw-bold").innerText();
 
-    const stricter = await change(vendor, origin, `vendor/promotions/${promotionId}/`, "PATCH", { min_nights: 30, min_subtotal: 1_000_000_000 });
+    const stricter = await change(vendor, origin, `vendor/promotions/${promotionId}/`, "PATCH", {
+      min_nights: 30, min_subtotal: 1_000_000_000, stay_start_date: futureDate(10), stay_end_date: futureDate(11),
+    });
     expect(stricter.status(), await stricter.text()).toBe(200);
     await page.locator('input[name="first_name"]').fill("An");
     await page.locator('input[name="last_name"]').fill("Nguyễn");
