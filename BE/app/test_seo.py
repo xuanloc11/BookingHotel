@@ -5,6 +5,9 @@ from django.test import Client, TestCase
 from django.test.utils import CaptureQueriesContext
 
 from app.models import Hotel
+from app.services.seo_service import (
+    MAX_HOTEL_ID, MAX_HOTEL_SITEMAP_SHARD, hotel_sitemap_shard_query,
+)
 
 
 class SeoHotelFeedTests(TestCase):
@@ -135,3 +138,171 @@ class SeoHotelFeedTests(TestCase):
         self.assertNotIn('COUNT(', sql.upper())
         for private_or_heavy_field in ('owner_id', 'amenities', 'description', 'address', 'price_per_night'):
             self.assertNotIn(f'"{private_or_heavy_field}"', sql)
+
+
+class SeoHotelSitemapShardTests(TestCase):
+    feed_path = '/api/seo/hotels/'
+    index_path = '/api/seo/hotel-sitemaps/'
+
+    def hotel(self, hotel_id, slug=None, status=Hotel.STATUS_APPROVED):
+        return Hotel.objects.create(
+            id=hotel_id, name='Khách sạn SEO', address='Đà Nẵng', slug=slug, status=status,
+        )
+
+    def test_fixed_id_shards_include_both_boundaries_and_keep_legacy_feed(self):
+        ids = [1, 5000, 5001, 10000, 10001]
+        for hotel_id in ids:
+            self.hotel(hotel_id, f'hotel-{hotel_id}')
+        self.assertEqual(
+            [row['id'] for row in self.client.get(self.feed_path).json()['results']], ids,
+        )
+        for shard, expected in ((1, [1, 5000]), (2, [5001, 10000]), (3, [10001]), (4, [])):
+            with self.subTest(shard=shard):
+                payload = self.client.get(self.feed_path, {'shard': shard}).json()
+                self.assertEqual([row['id'] for row in payload['results']], expected)
+                self.assertIsNone(payload['next_after_id'])
+        self.assertEqual(self.client.get(self.index_path).json(), {
+            'results': [{'id': 1}, {'id': 2}, {'id': 3}], 'next_after_id': None,
+        })
+
+    def test_hotel_cursor_stays_inside_selected_shard(self):
+        for hotel_id in (1, 5001, 6000, 10001):
+            self.hotel(hotel_id, f'hotel-{hotel_id}')
+        first = self.client.get(self.feed_path, {'shard': 2, 'limit': 1}).json()
+        self.assertEqual([row['id'] for row in first['results']], [5001])
+        self.assertEqual(first['next_after_id'], 5001)
+        final = self.client.get(self.feed_path, {'shard': 2, 'limit': 1, 'after_id': 5001}).json()
+        self.assertEqual([row['id'] for row in final['results']], [6000])
+        self.assertIsNone(final['next_after_id'])
+        self.assertEqual(self.client.get(self.feed_path, {'shard': 2, 'after_id': 10000}).json(), {
+            'results': [], 'next_after_id': None,
+        })
+
+    def test_index_lists_only_nonempty_eligible_shards_with_global_numeric_shadowing(self):
+        self.hotel(17)
+        self.hotel(5001, 'pending-private', Hotel.STATUS_PENDING)
+        self.hotel(10001, 'public-third-shard')
+        self.hotel(20001, 'rejected-private', Hotel.STATUS_REJECTED)
+        self.hotel(50001, '17')
+        first = self.client.get(self.index_path, {'limit': 1}).json()
+        self.assertEqual(first, {'results': [{'id': 3}], 'next_after_id': 3})
+        final = self.client.get(self.index_path, {'limit': 1, 'after_id': 3}).json()
+        self.assertEqual(final, {'results': [{'id': 11}], 'next_after_id': None})
+        self.assertEqual(self.client.get(self.feed_path, {'shard': 1}).json(), {
+            'results': [], 'next_after_id': None,
+        })
+        shadowing_page = self.client.get(self.feed_path, {'shard': 11}).json()
+        self.assertEqual([(row['id'], row['slug']) for row in shadowing_page['results']], [(50001, '17')])
+        Hotel.objects.filter(pk=50001).update(status=Hotel.STATUS_PENDING)
+        self.assertEqual(self.client.get(self.index_path).json(), {
+            'results': [{'id': 1}, {'id': 3}], 'next_after_id': None,
+        })
+        self.assertEqual(self.client.get(self.feed_path, {'shard': 1}).json()['results'][0]['slug'], '17')
+
+    def test_shard_ids_remain_stable_after_approval_changes_and_deletion(self):
+        for hotel_id in (1, 5001, 10001):
+            self.hotel(hotel_id, f'hotel-{hotel_id}')
+        Hotel.objects.filter(pk=1).update(status=Hotel.STATUS_PENDING)
+        Hotel.objects.filter(pk=10001).delete()
+        self.assertEqual(self.client.get(self.index_path).json(), {
+            'results': [{'id': 2}], 'next_after_id': None,
+        })
+        Hotel.objects.filter(pk=1).update(status=Hotel.STATUS_APPROVED)
+        self.assertEqual(self.client.get(self.index_path).json(), {
+            'results': [{'id': 1}, {'id': 2}], 'next_after_id': None,
+        })
+        self.assertEqual(self.client.get(self.feed_path, {'shard': 2}).json()['results'][0]['id'], 5001)
+
+    def test_index_default_maximum_limit_and_keyset_are_bounded(self):
+        Hotel.objects.bulk_create([
+            Hotel(id=index * 5000 + 1, name='Hotel', address='Đà Nẵng',
+                  slug=f'hotel-{index}', status=Hotel.STATUS_APPROVED)
+            for index in range(501)
+        ])
+        for query in ({}, {'limit': 500}):
+            with self.subTest(query=query):
+                payload = self.client.get(self.index_path, query).json()
+                self.assertEqual(payload['results'], [{'id': index} for index in range(1, 501)])
+                self.assertEqual(payload['next_after_id'], 500)
+                self.assertEqual(self.client.get(self.index_path, {'after_id': 500}).json(), {
+                    'results': [{'id': 501}], 'next_after_id': None,
+                })
+
+    def test_empty_and_huge_valid_cursors_and_shards_end_safely(self):
+        empty = {'results': [], 'next_after_id': None}
+        self.assertEqual(self.client.get(self.index_path).json(), empty)
+        self.hotel(1, 'first-hotel')
+        for value in (str(MAX_HOTEL_SITEMAP_SHARD + 1), str(MAX_HOTEL_ID), '9' * 1000):
+            with self.subTest(value=value), self.assertNumQueries(0):
+                response = self.client.get(self.feed_path, {'shard': value})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), empty)
+                response = self.client.get(self.index_path, {'after_id': value})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), empty)
+
+    def test_bigint_shard_arithmetic_is_exact_and_last_upper_bound_is_clamped(self):
+        previous_boundary = (MAX_HOTEL_SITEMAP_SHARD - 1) * 5000
+        for hotel_id in (previous_boundary, previous_boundary + 1, MAX_HOTEL_ID):
+            self.hotel(hotel_id, f'hotel-{hotel_id}')
+        self.assertEqual(self.client.get(self.index_path, {'after_id': MAX_HOTEL_SITEMAP_SHARD - 2}).json(), {
+            'results': [{'id': MAX_HOTEL_SITEMAP_SHARD - 1}, {'id': MAX_HOTEL_SITEMAP_SHARD}],
+            'next_after_id': None,
+        })
+        payload = self.client.get(self.feed_path, {'shard': MAX_HOTEL_SITEMAP_SHARD}).json()
+        self.assertEqual([row['id'] for row in payload['results']], [previous_boundary + 1, MAX_HOTEL_ID])
+        self.assertIsNone(payload['next_after_id'])
+
+    def test_invalid_shards_are_rejected_before_querying(self):
+        for shard in ('', '0', '-1', '01', '0001', '1.0', '1e2', 'abc', ' 1', '1 ', '+1', '١', '５'):
+            with self.subTest(shard=shard), self.assertNumQueries(0):
+                response = self.client.get(self.feed_path, {'shard': shard})
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()['code'], 'invalid_request')
+                self.assertIn('shard', response.json()['fields'])
+
+    def test_index_invalid_cursor_and_limit_are_rejected_before_querying(self):
+        invalid_queries = [
+            {'after_id': value} for value in ('', '-1', '1.0', '1e2', 'abc', ' 1', '+1', '١')
+        ] + [{'limit': value} for value in ('', '0', '-1', '501', '1.5', 'all', '５')]
+        for query in invalid_queries:
+            with self.subTest(query=query), self.assertNumQueries(0):
+                response = self.client.get(self.index_path, query)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()['code'], 'invalid_request')
+                self.assertIn(next(iter(query)), response.json()['fields'])
+
+    def test_index_only_allows_anonymous_get(self):
+        for method in ('post', 'put', 'patch', 'delete', 'head', 'options'):
+            with self.subTest(method=method):
+                response = getattr(self.client, method)(self.index_path)
+                self.assertEqual(response.status_code, 405)
+                self.assertEqual(response.headers['Allow'], 'GET')
+
+    def test_index_uses_one_minimal_distinct_query_with_pk_cursor_before_grouping(self):
+        self.hotel(5001, 'minimal-query')
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(self.index_path, {'limit': 1, 'after_id': 1})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'results': [{'id': 2}], 'next_after_id': None})
+        self.assertEqual(len(queries), 1)
+        sql = queries[0]['sql']
+        self.assertIn('SELECT DISTINCT', sql.upper())
+        self.assertIn('LIMIT 2', sql.upper())
+        self.assertIn('"app_hotel"."id" > 5000', sql)
+        self.assertNotIn(' JOIN ', sql.upper())
+        self.assertNotIn('COUNT(', sql.upper())
+        for private_or_heavy_field in ('owner_id', 'amenities', 'description', 'address', 'price_per_night', 'updated_at'):
+            self.assertNotIn(f'"{private_or_heavy_field}"', sql)
+
+    def test_shard_query_compiles_for_postgresql_with_integer_operands(self):
+        from django.db.backends.postgresql.base import DatabaseWrapper
+
+        postgres = DatabaseWrapper({'ENGINE': 'django.db.backends.postgresql', 'NAME': 'compile_only'}, alias='compile_only')
+        sql, params = hotel_sitemap_shard_query(3)[:2].query.get_compiler(connection=postgres).as_sql()
+        self.assertIn('SELECT DISTINCT', sql.upper())
+        self.assertIn('LIMIT 2', sql.upper())
+        self.assertIn('"app_hotel"."id" > %s', sql)
+        self.assertIn(15000, params)
+        self.assertTrue(all(isinstance(value, int) for value in params[:3]))
+        self.assertEqual(params[:3], (1, 5000, 1))

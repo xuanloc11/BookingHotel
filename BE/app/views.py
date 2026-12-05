@@ -3,8 +3,6 @@ import json
 
 from django.contrib.auth import get_user_model, login as auth_login, logout as auth_logout
 from django.db import connection, IntegrityError, transaction
-from django.db.models import CharField, Exists, OuterRef, Q
-from django.db.models.functions import Cast, Trim
 from django.http import HttpResponse, JsonResponse
 from django.middleware.csrf import get_token
 from django.utils import timezone
@@ -20,6 +18,7 @@ from app.services.booking_validation import text
 from app.services.email_service import EmailService
 from app.services.errors import BookingError
 from app.services.hotel_service import HotelService
+from app.services.seo_service import hotel_sitemap_page, hotel_sitemap_shard_page, optional_shard, page_number
 
 hotel_service = HotelService()
 auth_service = AuthService()
@@ -103,38 +102,18 @@ def get_csrf_token(request):
 @require_GET
 @api_errors
 def seo_hotels(request):
-    def cursor_number(key, default, maximum=None):
-        value = request.GET.get(key)
-        if value is None:
-            return default
-        if not value or not value.isascii() or not value.isdecimal():
-            raise BookingError(f'Tham số {key} phải là số nguyên không âm.', fields={key: 'Giá trị không hợp lệ.'})
-        # IDs cannot exceed a signed bigint; larger cursors still mean an empty page.
-        digits = value.lstrip('0') or '0'
-        number = int(digits) if len(digits) <= 19 else 2 ** 63
-        if maximum is not None and not 1 <= number <= maximum:
-            raise BookingError(f'Tham số {key} phải từ 1 đến {maximum}.', fields={key: 'Giá trị không hợp lệ.'})
-        return min(number, 2 ** 63 - 1)
+    after_id = page_number(request.GET, 'after_id', 0)
+    limit = page_number(request.GET, 'limit', 500, maximum=500)
+    shard = optional_shard(request.GET)
+    return JsonResponse(hotel_sitemap_page(after_id, limit, shard))
 
-    after_id = cursor_number('after_id', 0)
-    limit = cursor_number('limit', 500, maximum=500)
-    shadowing_hotels = Hotel.objects.filter(
-        status=Hotel.STATUS_APPROVED,
-        slug=Cast(OuterRef('pk'), output_field=CharField()),
-    )
-    hotels = Hotel.objects.filter(status=Hotel.STATUS_APPROVED, pk__gt=after_id).alias(
-        seo_fallback_shadowed=Exists(shadowing_hotels), seo_trimmed_slug=Trim('slug'),
-    ).exclude(
-        (Q(slug__isnull=True) | Q(seo_trimmed_slug='')) & Q(seo_fallback_shadowed=True),
-    ).order_by('pk').values('id', 'slug', 'updated_at')
-    rows = list(hotels[:limit + 1])
-    page = rows[:limit]
-    results = [{
-        'id': row['id'],
-        'slug': row['slug'] if row['slug'] and row['slug'].strip() else str(row['id']),
-        'updated_at': row['updated_at'].isoformat(),
-    } for row in page]
-    return JsonResponse({'results': results, 'next_after_id': page[-1]['id'] if len(rows) > limit else None})
+
+@require_GET
+@api_errors
+def seo_hotel_sitemaps(request):
+    after_id = page_number(request.GET, 'after_id', 0)
+    limit = page_number(request.GET, 'limit', 500, maximum=500)
+    return JsonResponse(hotel_sitemap_shard_page(after_id, limit))
 
 
 @require_GET

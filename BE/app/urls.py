@@ -13,6 +13,7 @@ urlpatterns = [
     path('newsletter/subscribe/', views.newsletter_subscribe, name='api-newsletter-subscribe'),
     path('newsletter/subscribe', views.newsletter_subscribe),
     path('seo/hotels/', views.seo_hotels, name='api-seo-hotels'),
+    path('seo/hotel-sitemaps/', views.seo_hotel_sitemaps, name='api-seo-hotel-sitemaps'),
     path('hotels/', views.hotel_list, name='api-hotels'),
     path('hotels', views.hotel_list),
     path('hotels/<str:hotel_id>/', views.hotel_detail, name='api-hotel-detail'),

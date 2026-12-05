@@ -91,6 +91,29 @@ async function readPublicHotelFeed(request: APIRequestContext) {
   throw new Error("The isolated SEO fixture exceeded 20 feed pages.");
 }
 
+async function readSitemap(request: APIRequestContext, page: Page, path: string, entryName: "sitemap" | "url") {
+  const response = await request.get(path);
+  expect(response.status(), path).toBe(200);
+  expect(response.headers()["content-type"], path).toContain("application/xml");
+  expect(response.headers()["cache-control"], path).toBe("no-store");
+  const sitemap = await page.evaluate(({ xml, entryName }) => {
+    const document = new DOMParser().parseFromString(xml, "application/xml");
+    return {
+      parseError: document.querySelector("parsererror")?.textContent ?? null,
+      root: document.documentElement.localName,
+      namespace: document.documentElement.namespaceURI,
+      entries: Array.from(document.getElementsByTagNameNS("*", entryName), element => ({
+        location: element.getElementsByTagNameNS("*", "loc")[0]?.textContent ?? "",
+        lastModified: element.getElementsByTagNameNS("*", "lastmod")[0]?.textContent ?? null,
+      })),
+    };
+  }, { xml: await response.text(), entryName });
+  expect(sitemap.parseError, path).toBeNull();
+  expect(sitemap.root, path).toBe(entryName === "sitemap" ? "sitemapindex" : "urlset");
+  expect(sitemap.namespace, path).toBe("http://www.sitemaps.org/schemas/sitemap/0.9");
+  return sitemap;
+}
+
 let hotel: HotelFixture;
 
 test.beforeAll(async ({ request }) => {
@@ -101,34 +124,41 @@ test.beforeAll(async ({ request }) => {
   expect(hotel.name).not.toBe("");
 });
 
-test("sitemap contains only public routes and approved hotels with their actual modification dates", async ({ request, page }) => {
+test("sitemap index and children contain exactly public routes and approved hotels with persisted dates", async ({ request, page }) => {
   const feed = await readPublicHotelFeed(request);
   expect(feed.some(entry => entry.slug === hotel.slug)).toBe(true);
-
-  const response = await request.get("/sitemap.xml");
-  expect(response.status()).toBe(200);
-  expect(response.headers()["content-type"]).toContain("xml");
-  const sitemap = await page.evaluate(xml => {
-    const document = new DOMParser().parseFromString(xml, "application/xml");
-    return {
-      parseError: document.querySelector("parsererror")?.textContent ?? null,
-      root: document.documentElement.localName,
-      namespace: document.documentElement.namespaceURI,
-      entries: Array.from(document.getElementsByTagNameNS("*", "url"), element => ({
-        location: element.getElementsByTagNameNS("*", "loc")[0]?.textContent ?? "",
-        lastModified: element.getElementsByTagNameNS("*", "lastmod")[0]?.textContent ?? null,
-      })),
-    };
-  }, await response.text());
-  expect(sitemap.parseError).toBeNull();
-  expect(sitemap.root).toBe("urlset");
-  expect(sitemap.namespace).toBe("http://www.sitemaps.org/schemas/sitemap/0.9");
-
-  const locations = sitemap.entries.map(entry => entry.location);
+  const shardIds = [...new Set(feed.map(entry => Math.ceil(entry.id / 5000)))].sort((left, right) => left - right);
+  const index = await readSitemap(request, page, "/sitemap.xml", "sitemap");
+  expect(index.entries.map(entry => entry.location)).toEqual([
+    absoluteUrl("/sitemap-pages.xml"), ...shardIds.map(shard => absoluteUrl(`/sitemap-hotels.xml?shard=${shard}`)),
+  ]);
+  expect(index.entries.every(entry => entry.lastModified === null), "Index cannot infer shard deletion dates from surviving hotels").toBe(true);
+  const entries: { location: string; lastModified: string | null }[] = [];
+  for (const child of index.entries) {
+    const url = new URL(child.location);
+    expect(url.origin, child.location).toBe(siteOrigin);
+    expect(url.hash, child.location).toBe("");
+    const sitemap = await readSitemap(request, page, `${url.pathname}${url.search}`, "url");
+    if (url.pathname === "/sitemap-pages.xml") {
+      expect(url.search).toBe("");
+      expect(sitemap.entries.map(entry => entry.location)).toEqual([absoluteUrl("/"), absoluteUrl("/room/")]);
+      expect(sitemap.entries.every(entry => entry.lastModified === null), "Static pages do not invent modification dates").toBe(true);
+    } else {
+      expect(url.pathname).toBe("/sitemap-hotels.xml");
+      expect(url.search).toMatch(/^\?shard=[1-9][0-9]*$/);
+      const shard = Number(url.searchParams.get("shard"));
+      const expectedHotels = feed.filter(entry => Math.ceil(entry.id / 5000) === shard);
+      expect(sitemap.entries.map(entry => entry.location)).toEqual(expectedHotels.map(entry => absoluteUrl(`/hotel/${encodeURIComponent(entry.slug)}/`)));
+      expect(sitemap.entries.length).toBeGreaterThan(0);
+      expect(sitemap.entries.length).toBeLessThanOrEqual(5000);
+    }
+    entries.push(...sitemap.entries);
+  }
+  const locations = entries.map(entry => entry.location);
   const hotelUrls = feed.map(entry => absoluteUrl(`/hotel/${encodeURIComponent(entry.slug)}/`));
   expect(locations.slice().sort()).toEqual([absoluteUrl("/"), absoluteUrl("/room/"), ...hotelUrls].sort());
   expect(new Set(locations).size, "No duplicate canonical sitemap URLs").toBe(locations.length);
-  for (const entry of sitemap.entries) {
+  for (const entry of entries) {
     const url = new URL(entry.location);
     expect(url.origin).toBe(siteOrigin);
     expect(url.search).toBe("");
@@ -139,12 +169,23 @@ test("sitemap contains only public routes and approved hotels with their actual 
     expectIndexing(head, true, url.pathname);
   }
   for (const entry of feed) {
-    const sitemapEntry = sitemap.entries.find(item => item.location === absoluteUrl(`/hotel/${encodeURIComponent(entry.slug)}/`));
+    const sitemapEntry = entries.find(item => item.location === absoluteUrl(`/hotel/${encodeURIComponent(entry.slug)}/`));
     expect(sitemapEntry?.lastModified, `Real lastmod for ${entry.slug}`).toBeTruthy();
     const actualDate = Date.parse(sitemapEntry!.lastModified!);
     const databaseDate = Date.parse(entry.updated_at);
     expect(Number.isFinite(databaseDate), `Valid feed timestamp for ${entry.slug}`).toBe(true);
     expect(actualDate, `Sitemap lastmod must equal persisted updated_at for ${entry.slug}`).toBe(databaseDate);
+  }
+});
+
+test("hotel sitemap endpoint returns uncached 404 responses for invalid and empty shards", async ({ request }) => {
+  const feed = await readPublicHotelFeed(request);
+  const emptyShard = Math.max(0, ...feed.map(entry => Math.ceil(entry.id / 5000))) + 1;
+  for (const query of ["", "?shard=0", "?shard=01", "?shard=1&shard=2", "?shard=1&other=2", `?shard=${emptyShard}`]) {
+    const response = await request.get(`/sitemap-hotels.xml${query}`);
+    expect(response.status(), query).toBe(404);
+    expect(response.headers()["cache-control"], query).toBe("no-store");
+    expect(await response.text(), query).not.toMatch(/<urlset|<loc>/);
   }
 });
 
