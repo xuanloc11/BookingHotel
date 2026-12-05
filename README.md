@@ -70,7 +70,7 @@ $env:TEST_DATABASE_URL = "postgresql://USER:PASSWORD@localhost:5432/bookinghotel
 npm run test:backend
 ```
 
-Tên database do test tạo là `test_bookinghotel`; không trỏ biến test vào máy chủ production. Nếu không cấu hình URL test, bộ test chạy SQLite và bỏ qua hai test đồng thời.
+Tên database do test tạo là `test_bookinghotel`; không trỏ biến test vào máy chủ production. Nếu không cấu hình URL test, bộ test chạy SQLite và bỏ qua các test khóa/tranh chấp dành riêng cho PostgreSQL.
 
 Test trình duyệt cần API đang chạy và dữ liệu demo. Dùng cùng `DEMO_PASSWORD` đã seed:
 
@@ -117,8 +117,9 @@ Tiền API luôn là VND và trạng thái là mã ổn định (`pending`, `con
 - `stay_start_date`: ngày nhận phòng sớm nhất, định dạng `YYYY-MM-DD` hoặc `null`, mặc định `null` (không giới hạn).
 - `stay_end_date`: ngày trả phòng muộn nhất, cùng định dạng hoặc `null`, mặc định `null`. Khách phải trả phòng vào hoặc trước ngày này. Cho phép đặt riêng một mốc; khi có cả hai, ngày trả phải sau ngày nhận.
 - `usage_limit`: tổng lượt dùng tối đa, số nguyên từ 1 đến 1.000.000 hoặc `null` để không giới hạn; mã cũ và mã tạo không gửi trường này mặc định `null`. Chuỗi số, boolean, số thực và giá trị ngoài biên bị từ chối. PATCH không gửi trường giữ nguyên giới hạn, gửi `null` để bỏ giới hạn.
+- `per_user_limit`: lượt dùng tối đa của mỗi tài khoản với mã này, cùng kiểu, biên và quy tắc `null`/PATCH như `usage_limit`. Hai giới hạn độc lập: có thể chỉ giới hạn mỗi tài khoản, chỉ giới hạn toàn chương trình hoặc dùng cả hai; giới hạn mỗi tài khoản được phép lớn hơn giới hạn toàn chương trình.
 
-PATCH giữ nguyên trường không gửi. Hai trường số từ chối `null`, chuỗi số, boolean và số thực; hai trường ngày cho phép `null` để xóa mốc, từ chối chuỗi trống, ngày không tồn tại hoặc khác định dạng chuẩn. Khi sửa riêng một mốc, server kiểm tra với mốc còn lại đang lưu. Migration `0017` thêm điều kiện số; `0018` thêm hai mốc ngày mặc định `null` và ràng buộc thứ tự tại database, giữ nguyên mức giảm và số lượt dùng.
+PATCH giữ nguyên trường không gửi. `min_nights` và `min_subtotal` từ chối `null`, chuỗi số, boolean và số thực; hai trường ngày cho phép `null` để xóa mốc, từ chối chuỗi trống, ngày không tồn tại hoặc khác định dạng chuẩn. Khi sửa riêng một mốc, server kiểm tra với mốc còn lại đang lưu. Migration `0017` thêm điều kiện số; `0018` thêm hai mốc ngày mặc định `null` và ràng buộc thứ tự tại database, giữ nguyên mức giảm và số lượt dùng.
 
 Khung ngày lưu trú độc lập với `start_date`/`end_date` (thời gian được nhập mã theo ngày Việt Nam). Cả kỳ ở phải nằm trong khung: nhận phòng đúng `stay_start_date` và trả phòng đúng `stay_end_date` đều hợp lệ. Ví dụ mã có ngày trả phòng muộn nhất `2030-01-02` cho phép ở từ `2029-12-31` đến `2030-01-02`, nhưng từ chối trả phòng ngày `2030-01-03`, dù ngày nhận phòng vẫn trong khung. Giao diện giải thích từng mốc và để trống khi không giới hạn.
 
@@ -132,9 +133,13 @@ Bỏ/đổi mã, giải phóng hoặc hết hạn giữ phòng trả lại lư�
 
 Đối tác có thể hạ giới hạn dưới số đã dùng/đang giữ; hệ thống chặn lượt áp mới và vẫn thực hiện các lượt giữ đã chấp nhận. Vì vậy số đã dùng có thể vượt giới hạn mới sau khi các lượt giữ đó tạo đơn. Xóa rồi tạo lại cùng code là mã mới, không nhận lượt dùng của mã cũ. Migration `0019` thêm giới hạn mặc định `null` cùng ràng buộc database, không thay số lượt đã dùng.
 
+Giới hạn mỗi tài khoản tính từ ID tài khoản đăng nhập, khách sạn và ID nguyên của mã trong giá đã lưu trên đơn, gồm tất cả trạng thái đơn. Đổi email tài khoản/thông tin liên hệ hoặc hủy đơn không hoàn lượt; lịch sử vẫn được tính khi liên kết báo giá đã bị xóa. Tài khoản khác có hạn mức riêng, kể cả dùng cùng email liên hệ. Mã cũ thiếu ID hợp lệ trong snapshot không được suy diễn từ code/email; tài khoản mới có ID mới là một danh tính riêng.
+
+Khi tài khoản dùng đủ lượt và không có lượt giữ đã chấp nhận, áp mã hoặc giữ lại báo giá giảm đã giải phóng trả `400`, `code: promotion_user_limit_reached` cùng lỗi `promotion_code`, không đổi báo giá/lượt giữ. Nếu cả hai hạn mức đều hết, lỗi toàn chương trình `promotion_exhausted` được ưu tiên. Lượt giữ còn hiệu lực vẫn được đặt sau khi hạ một trong hai giới hạn; bỏ mã, giải phóng hoặc hết hạn phải xin lượt mới. Giao diện đối tác hiển thị cấu hình mỗi tài khoản riêng, còn trạng thái **Hết lượt** chỉ thể hiện hạn mức toàn chương trình. Migration `0020` thêm giới hạn mỗi tài khoản mặc định `null` và ràng buộc biên, giữ nguyên dữ liệu cũ.
+
 ## Lưu ý khi triển khai bản nâng cấp
 
-- Triển khai frontend và API cùng phiên bản, chạy migration đến `0019` trên staging trước. Có backup trước khi migrate production. Các cột mới bổ sung, không tự chuyển đổi hoặc xóa lịch sử đơn/tiền.
+- Triển khai frontend và API cùng phiên bản, chạy migration đến `0020` trên staging trước. Có backup trước khi migrate production. Các cột mới bổ sung, không tự chuyển đổi hoặc xóa lịch sử đơn/tiền.
 - Xác thực mới dùng session; token JavaScript cũ không được chấp nhận. Người dùng cần đăng nhập lại sau nâng cấp.
 - `RoomAvailability.total_rooms=NULL` biểu thị dòng tồn cũ đã trừ booking. Service giữ số còn lại này và chỉ trừ thêm đơn mới/hold, tránh trừ hai lần. Khi đối tác lưu lịch mới, họ xác nhận tổng lượng phòng được cấp; server kiểm tra không thấp hơn phòng đang giữ/đặt.
 - Chạy worker `npm run worker` hoặc `python BE/manage.py process_notifications --watch`. Sự kiện được lưu cùng transaction đặt phòng; email lỗi có retry, tối đa 10 lần. Theo dõi các dòng outbox chưa gửi/hết lượt retry. Backend Resend dùng idempotency key để hạn chế email lặp.

@@ -16,13 +16,14 @@ import { BackendApiError } from "@/lib/api/backend";
 type PromotionStatus = "active" | "upcoming" | "ended" | "paused" | "exhausted";
 type StatusFilter = "all" | PromotionStatus;
 type PromotionFormState = Omit<VendorPromotionInput,
-  "discount_value" | "min_nights" | "min_subtotal" | "stay_start_date" | "stay_end_date" | "usage_limit"> & {
+  "discount_value" | "min_nights" | "min_subtotal" | "stay_start_date" | "stay_end_date" | "usage_limit" | "per_user_limit"> & {
   discount_value: string;
   min_nights: string;
   min_subtotal: string;
   stay_start_date: string;
   stay_end_date: string;
   usage_limit: string;
+  per_user_limit: string;
 };
 
 const EMPTY_FORM: PromotionFormState = {
@@ -35,6 +36,7 @@ const EMPTY_FORM: PromotionFormState = {
   stay_start_date: "",
   stay_end_date: "",
   usage_limit: "",
+  per_user_limit: "",
   start_date: "",
   end_date: "",
   is_active: true,
@@ -173,6 +175,7 @@ export default function ExtranetPromotions() {
       min_subtotal: String(promotion.min_subtotal ?? 0), start_date: promotion.start_date || "",
       stay_start_date: promotion.stay_start_date ?? "", stay_end_date: promotion.stay_end_date ?? "",
       usage_limit: promotion.usage_limit == null ? "" : String(promotion.usage_limit),
+      per_user_limit: promotion.per_user_limit == null ? "" : String(promotion.per_user_limit),
       end_date: promotion.end_date || "", is_active: promotion.is_active });
     setFormError(null);
     setFieldErrors({});
@@ -229,10 +232,12 @@ export default function ExtranetPromotions() {
     const minNights = integerInput(form.min_nights, 1, 30);
     const minSubtotal = integerInput(form.min_subtotal, 0, 1_000_000_000);
     const usageLimit = form.usage_limit === "" ? null : integerInput(form.usage_limit, 1, 1_000_000);
+    const perUserLimit = form.per_user_limit === "" ? null : integerInput(form.per_user_limit, 1, 1_000_000);
     const conditionErrors: Record<string, string> = {};
     if (minNights === undefined) conditionErrors.min_nights = "Nhập số nguyên từ 1 đến 30 đêm.";
     if (minSubtotal === undefined) conditionErrors.min_subtotal = "Nhập số nguyên từ 0 đến 1.000.000.000 VND.";
     if (usageLimit === undefined) conditionErrors.usage_limit = "Nhập số nguyên từ 1 đến 1.000.000 lượt hoặc để trống để không giới hạn.";
+    if (perUserLimit === undefined) conditionErrors.per_user_limit = "Nhập số nguyên từ 1 đến 1.000.000 lượt cho mỗi tài khoản hoặc để trống để không giới hạn.";
     if (form.stay_start_date && !validDateInput(form.stay_start_date)) {
       conditionErrors.stay_start_date = "Chọn ngày nhận phòng hợp lệ.";
     }
@@ -243,7 +248,7 @@ export default function ExtranetPromotions() {
       !conditionErrors.stay_start_date && !conditionErrors.stay_end_date && form.stay_end_date <= form.stay_start_date) {
       conditionErrors.stay_end_date = "Ngày trả phòng muộn nhất phải sau ngày nhận phòng sớm nhất.";
     }
-    if (minNights === undefined || minSubtotal === undefined || usageLimit === undefined || Object.keys(conditionErrors).length > 0) {
+    if (minNights === undefined || minSubtotal === undefined || usageLimit === undefined || perUserLimit === undefined || Object.keys(conditionErrors).length > 0) {
       setFieldErrors(conditionErrors);
       setFormError("Vui lòng kiểm tra điều kiện áp dụng.");
       return;
@@ -259,6 +264,7 @@ export default function ExtranetPromotions() {
       stay_start_date: form.stay_start_date || null,
       stay_end_date: form.stay_end_date || null,
       usage_limit: usageLimit,
+      per_user_limit: perUserLimit,
     };
 
     saveInFlight.current = true;
@@ -546,7 +552,23 @@ export default function ExtranetPromotions() {
                       {fieldError("usage_limit")}
                       <div className="form-text" id="promotion-usage-limit-help">Để trống để không giới hạn. Nếu có, nhập số nguyên từ 1 đến 1.000.000 lượt.</div>
                     </div>
-                    <div className="col-12 col-md-6 d-flex flex-column justify-content-center">
+                    <div className="col-12 col-md-6">
+                      <label className="form-label" htmlFor="promotion-per-user-limit">Giới hạn mỗi tài khoản</label>
+                      <input
+                        className="form-control form-control-lg"
+                        id="promotion-per-user-limit"
+                        {...inputAccessibility("per_user_limit", "promotion-per-user-limit-help promotion-usage-reservation-help")}
+                        min={1}
+                        max={1_000_000}
+                        onChange={(event) => setForm((current) => ({ ...current, per_user_limit: event.target.value }))}
+                        step={1}
+                        type="number"
+                        value={form.per_user_limit}
+                      />
+                      {fieldError("per_user_limit")}
+                      <div className="form-text" id="promotion-per-user-limit-help">Để trống để không giới hạn. Nếu có, nhập số nguyên từ 1 đến 1.000.000 lượt cho mỗi tài khoản đặt phòng.</div>
+                    </div>
+                    <div className="col-12">
                       <div className="form-check form-switch">
                         <input
                           checked={form.is_active}
@@ -561,7 +583,7 @@ export default function ExtranetPromotions() {
                       {fieldError("is_active")}
                     </div>
                     <div className="col-12">
-                      <p className="form-text mt-0 mb-0" id="promotion-usage-reservation-help">Khi khách áp mã, hệ thống giữ một lượt đến khi lượt giữ phòng hết hạn hoặc khách bỏ/đổi mã. Đặt phòng thành công dùng một lượt; hủy đơn không trả lại lượt. Giảm giới hạn chỉ ảnh hưởng lần áp mã mới, các lượt giữ đã chấp nhận vẫn được dùng để đặt phòng.</p>
+                      <p className="form-text mt-0 mb-0" id="promotion-usage-reservation-help">Khi khách áp mã, hệ thống giữ một lượt đến khi lượt giữ phòng hết hạn, được trả lại hoặc khách bỏ/đổi mã. Mỗi đơn đặt thành công dùng một lượt của tài khoản và của chương trình; hủy đơn hoặc đổi email không trả lại lượt. Giảm một trong hai giới hạn chỉ ảnh hưởng lần áp mã mới, các lượt giữ đã chấp nhận vẫn được dùng để đặt phòng.</p>
                     </div>
                     <div className="col-12 d-flex flex-column flex-sm-row justify-content-end gap-2">
                       <button
@@ -719,6 +741,11 @@ export default function ExtranetPromotions() {
                                   <div className="small text-muted">Còn {remainingPromotionUses(promotion)?.toLocaleString("vi-VN")} lượt</div>
                                 </>
                               )}
+                              <div className="small text-muted mt-1">
+                                {promotion.per_user_limit == null
+                                  ? "Không giới hạn mỗi tài khoản"
+                                  : `Mỗi tài khoản: ${promotion.per_user_limit.toLocaleString("vi-VN")} lượt`}
+                              </div>
                             </td>
                             <td><span className={`badge ${STATUS_STYLES[status]}`}>{STATUS_LABELS[status]}</span></td>
                             <td className="text-end">

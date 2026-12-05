@@ -263,6 +263,7 @@ class Promotion(models.Model):
 	end_date = models.DateField()
 	usage_count = models.PositiveIntegerField(default=0)
 	usage_limit = models.PositiveIntegerField(null=True, blank=True, default=None)
+	per_user_limit = models.PositiveIntegerField(null=True, blank=True, default=None)
 	is_active = models.BooleanField(default=True)
 	created_at = models.DateTimeField(auto_now_add=True)
 
@@ -278,6 +279,8 @@ class Promotion(models.Model):
 				name='promotion_stay_dates_order'),
 			models.CheckConstraint(condition=(models.Q(usage_limit__isnull=True)
 				| models.Q(usage_limit__gte=1, usage_limit__lte=1_000_000)), name='promotion_usage_limit_range'),
+			models.CheckConstraint(condition=(models.Q(per_user_limit__isnull=True)
+				| models.Q(per_user_limit__gte=1, per_user_limit__lte=1_000_000)), name='promotion_per_user_limit_range'),
 		]
 
 	def __str__(self):

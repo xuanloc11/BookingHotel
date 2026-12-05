@@ -3,7 +3,7 @@ import json
 from django.db.models import Count, F, Func, TextField
 from django.utils import timezone
 
-from app.models import RoomHold
+from app.models import Booking, RoomHold
 from app.services.errors import BookingError
 
 
@@ -23,6 +23,17 @@ def active_promotion_holds(hotel_id):
         quote__hotel_id=hotel_id, quote__expires_at__gt=now, quote__booking__isnull=True)
 
 
+def _promotion_snapshot_counts(records, promotion_id_path):
+    grouped = records.order_by().annotate(promotion_id_json=_PromotionIdJSON(F(promotion_id_path))).values(
+        'promotion_id_json').annotate(snapshot_count=Count('pk'))
+    counts = {}
+    for row in grouped:
+        promotion_id = json.loads(row['promotion_id_json'] or 'null')
+        if type(promotion_id) is int and promotion_id > 0:
+            counts[promotion_id] = row['snapshot_count']
+    return counts
+
+
 def promotion_hold_counts(hotel_id, *, exclude_hold_id=None, user_id=None):
     """Count claims from current quote pointers, including holds issued before usage limits.
 
@@ -34,20 +45,27 @@ def promotion_hold_counts(hotel_id, *, exclude_hold_id=None, user_id=None):
         holds = holds.exclude(hold_id=exclude_hold_id)
     if user_id is not None:
         holds = holds.filter(user_id=user_id)
-    grouped = holds.order_by().annotate(promotion_id_json=_PromotionIdJSON(F('quote__price__promotion__id'))).values(
-        'promotion_id_json').annotate(reserved_count=Count('pk'))
-    counts = {}
-    for row in grouped:
-        promotion_id = json.loads(row['promotion_id_json'] or 'null')
-        if type(promotion_id) is int and promotion_id > 0:
-            counts[promotion_id] = row['reserved_count']
-    return counts
+    return _promotion_snapshot_counts(holds, 'quote__price__promotion__id')
 
 
-def require_promotion_capacity(promotion, *, already_claimed=False, exclude_hold_id=None):
-    if promotion.usage_limit is None or already_claimed:
+def promotion_booking_counts(hotel_id, *, user_id):
+    """Retain account usage from immutable booking snapshots, regardless of status or quote retention."""
+    bookings = Booking.objects.filter(hotel_id=hotel_id, user_id=user_id)
+    return _promotion_snapshot_counts(bookings, 'price__promotion__id')
+
+
+def require_promotion_capacity(promotion, *, user_id, already_claimed=False, exclude_hold_id=None):
+    if already_claimed:
         return
-    reserved = promotion_hold_counts(promotion.hotel_id, exclude_hold_id=exclude_hold_id).get(promotion.pk, 0)
-    if promotion.usage_count + reserved >= promotion.usage_limit:
-        message = 'Mã khuyến mãi đã hết lượt sử dụng hoặc các lượt còn lại đang được giữ.'
-        raise BookingError(message, code='promotion_exhausted', fields={'promotion_code': message})
+    if promotion.usage_limit is not None:
+        reserved = promotion_hold_counts(promotion.hotel_id, exclude_hold_id=exclude_hold_id).get(promotion.pk, 0)
+        if promotion.usage_count + reserved >= promotion.usage_limit:
+            message = 'Mã khuyến mãi đã hết lượt sử dụng hoặc các lượt còn lại đang được giữ.'
+            raise BookingError(message, code='promotion_exhausted', fields={'promotion_code': message})
+    if promotion.per_user_limit is not None:
+        used = promotion_booking_counts(promotion.hotel_id, user_id=user_id).get(promotion.pk, 0)
+        reserved = promotion_hold_counts(promotion.hotel_id, user_id=user_id,
+            exclude_hold_id=exclude_hold_id).get(promotion.pk, 0)
+        if used + reserved >= promotion.per_user_limit:
+            message = 'Tài khoản của bạn đã đạt giới hạn sử dụng mã này hoặc các lượt còn lại đang được giữ.'
+            raise BookingError(message, code='promotion_user_limit_reached', fields={'promotion_code': message})

@@ -119,7 +119,7 @@ class BookingService:
                 raise BookingError(message, code='promotion_invalid', fields={'promotion_code': message})
             # Re-holding a released quote is a new claim. An existing active claim can transfer.
             already_claimed = promotion_hold_counts(hotel.pk, user_id=user.pk).get(promotion.pk, 0) > 0
-            require_promotion_capacity(promotion, already_claimed=already_claimed)
+            require_promotion_capacity(promotion, user_id=user.pk, already_claimed=already_claimed)
         RoomHold.objects.filter(user=user, hotel=hotel, is_active=True).update(is_active=False)
         self.inventory.ensure_available(hotel, quote.selection)
         hold, _ = RoomHold.objects.update_or_create(quote=quote, defaults={
@@ -208,7 +208,8 @@ class BookingService:
             already_claimed = (isinstance(current_promotion, dict)
                 and hold.quote.hotel_id == hold.hotel_id
                 and type(current_promotion.get('id')) is int and current_promotion['id'] == promotion.pk)
-            require_promotion_capacity(promotion, already_claimed=already_claimed, exclude_hold_id=hold.hold_id)
+            require_promotion_capacity(promotion, user_id=user.pk,
+                already_claimed=already_claimed, exclude_hold_id=hold.hold_id)
             discount = (int((Decimal(subtotal) * Decimal(promotion.discount_value) / 100)
                             .quantize(Decimal('1'), rounding=ROUND_HALF_UP))
                         if promotion.discount_type == Promotion.TYPE_PERCENTAGE else promotion.discount_value)

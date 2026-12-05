@@ -374,7 +374,7 @@ def reply_review(request, user, review_id: int):
 
 PROMOTION_EDITABLE_FIELDS = frozenset({
     'code', 'name', 'discount_type', 'discount_value', 'min_nights', 'min_subtotal',
-    'start_date', 'end_date', 'stay_start_date', 'stay_end_date', 'usage_limit', 'is_active',
+    'start_date', 'end_date', 'stay_start_date', 'stay_end_date', 'usage_limit', 'per_user_limit', 'is_active',
 })
 
 
@@ -393,6 +393,7 @@ def _serialize_promotion(promotion, *, reserved_count=0):
         'end_date': promotion.end_date.isoformat() if promotion.end_date else None,
         'usage_count': promotion.usage_count,
         'usage_limit': promotion.usage_limit,
+        'per_user_limit': promotion.per_user_limit,
         'reserved_count': reserved_count,
         'remaining_uses': (None if promotion.usage_limit is None
                            else max(0, promotion.usage_limit - promotion.usage_count - reserved_count)),
@@ -416,6 +417,9 @@ def _promotion_values(payload):
     usage_limit = payload.get('usage_limit')
     if usage_limit is not None:
         usage_limit = integer(usage_limit, 'usage_limit', minimum=1, maximum=1_000_000)
+    per_user_limit = payload.get('per_user_limit')
+    if per_user_limit is not None:
+        per_user_limit = integer(per_user_limit, 'per_user_limit', minimum=1, maximum=1_000_000)
 
     def promotion_date(field, *, optional=False):
         value = payload.get(field)
@@ -443,7 +447,7 @@ def _promotion_values(payload):
         raise BookingError('Trạng thái khuyến mãi không hợp lệ.', fields={'is_active': 'Cần giá trị bật hoặc tắt.'})
     return {'code': code, 'name': name, 'discount_type': discount_type, 'discount_value': discount_value,
             'min_nights': min_nights, 'min_subtotal': min_subtotal,
-            'usage_limit': usage_limit,
+            'usage_limit': usage_limit, 'per_user_limit': per_user_limit,
             'stay_start_date': stay_start_date, 'stay_end_date': stay_end_date,
             'start_date': start_date, 'end_date': end_date, 'is_active': is_active}
 
