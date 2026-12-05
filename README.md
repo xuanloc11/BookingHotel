@@ -51,7 +51,7 @@ npm run seed:demo
 DEMO_PASSWORD='Choose-a-local-demo-password-123!' npm run seed:demo
 ```
 
-Tài khoản `demo.customer@example.test`, `demo.vendor@example.test`, `demo.admin@example.test` dùng mật khẩu vừa đặt. Khách sạn demo ở `/hotel/demo-ha-noi/`. Command bị chặn trong staging/production.
+Tài khoản `demo.customer@example.test`, `demo.vendor@example.test`, `demo.admin@example.test` dùng mật khẩu vừa đặt. Khách sạn demo ở `/hotel/demo-ha-noi/`. Trên database mới, seed tạo một đơn mẫu đã hoàn tất cho tài khoản admin để thử ưu đãi khách quay lại; tài khoản customer chưa có lịch sử hoàn tất. Seed lại giữ nguyên đơn và giá đã lưu. Command bị chặn trong staging/production.
 
 ## Kiểm tra
 
@@ -118,6 +118,7 @@ Tiền API luôn là VND và trạng thái là mã ổn định (`pending`, `con
 - `stay_end_date`: ngày trả phòng muộn nhất, cùng định dạng hoặc `null`, mặc định `null`. Khách phải trả phòng vào hoặc trước ngày này. Cho phép đặt riêng một mốc; khi có cả hai, ngày trả phải sau ngày nhận.
 - `usage_limit`: tổng lượt dùng tối đa, số nguyên từ 1 đến 1.000.000 hoặc `null` để không giới hạn; mã cũ và mã tạo không gửi trường này mặc định `null`. Chuỗi số, boolean, số thực và giá trị ngoài biên bị từ chối. PATCH không gửi trường giữ nguyên giới hạn, gửi `null` để bỏ giới hạn.
 - `per_user_limit`: lượt dùng tối đa của mỗi tài khoản với mã này, cùng kiểu, biên và quy tắc `null`/PATCH như `usage_limit`. Hai giới hạn độc lập: có thể chỉ giới hạn mỗi tài khoản, chỉ giới hạn toàn chương trình hoặc dùng cả hai; giới hạn mỗi tài khoản được phép lớn hơn giới hạn toàn chương trình.
+- `guest_scope`: nhóm khách được áp mã, chỉ nhận chuỗi `all` (tất cả khách), `new_guests` (khách mới) hoặc `returning_guests` (khách quay lại). Mặc định `all` khi tạo không gửi trường; PATCH không gửi giữ nguyên. Từ chối `null`, chuỗi trống, giá trị khác và sai kiểu.
 
 PATCH giữ nguyên trường không gửi. `min_nights` và `min_subtotal` từ chối `null`, chuỗi số, boolean và số thực; hai trường ngày cho phép `null` để xóa mốc, từ chối chuỗi trống, ngày không tồn tại hoặc khác định dạng chuẩn. Khi sửa riêng một mốc, server kiểm tra với mốc còn lại đang lưu. Migration `0017` thêm điều kiện số; `0018` thêm hai mốc ngày mặc định `null` và ràng buộc thứ tự tại database, giữ nguyên mức giảm và số lượt dùng.
 
@@ -126,6 +127,10 @@ Khung ngày lưu trú độc lập với `start_date`/`end_date` (thời gian đ
 Khi khách áp mã qua `POST /api/holds/{hold_id}/promotion/`, server kiểm tra số đêm từ ngày nhận/trả phòng đã lưu và tiền phòng gốc trong báo giá. Ví dụ hai phòng lưu trú hai đêm vẫn cần mã cho phép hai đêm; tổng tiền trước thuế thấp hơn mức tối thiểu một đồng sẽ bị từ chối, kể cả tổng sau thuế cao hơn. Mã không đủ điều kiện trả `400`, `code: promotion_not_eligible` và lỗi trường `promotion_code`; giá, mã đang dùng, lượt giữ phòng và thời hạn giữ được giữ nguyên. Bỏ mã vẫn được phép.
 
 Điều kiện được kiểm tra lúc áp mã. Nếu đối tác sửa điều kiện sau khi khách đã nhận báo giá giảm, đơn tạo từ báo giá còn hiệu lực vẫn dùng giá đã chấp nhận. Gửi lại cùng yêu cầu đặt phòng không tăng lượt dùng lần nữa.
+
+Nhóm khách được xác định bằng ID tài khoản đăng nhập và lịch sử đơn `completed` tại chính khách sạn của mã. Khách quay lại cần ít nhất một đơn hoàn tất; khách mới chưa có đơn hoàn tất. Đơn đang chờ, đã xác nhận, hủy, không đến hoặc chuyển chỗ không tính là một lần lưu trú hoàn tất. Không suy diễn từ email liên hệ, đơn của tài khoản khác, khách sạn khác hoặc việc đã dùng mã trước đây. Điều kiện này độc lập với hạn mức lượt dùng: một đơn hủy vẫn tính lượt mã nhưng không biến tài khoản thành khách quay lại.
+
+Mỗi lần nhập hoặc áp lại mã đều kiểm tra nhóm khách hiện tại, kể cả khi mã đang được giữ. Không đủ nhóm khách trả `promotion_not_eligible` và giữ nguyên báo giá đang chấp nhận. Nếu lịch sử hoặc nhóm khách của mã thay đổi sau đó, khách vẫn có thể tạo đơn theo báo giá đã được chấp nhận. Giữ lại báo giá đã giải phóng trong thời hạn cũ giữ điều kiện đã chấp nhận nhưng phải xin lại lượt theo cả hai hạn mức; không kéo dài thời hạn. Migration `0021` đặt các mã cũ về `all` và thêm ràng buộc nhóm khách tại database.
 
 Với mã có hạn mức, áp mã thành công giữ một lượt trong thời hạn giữ phòng hiện tại. Một lượt tương ứng một đơn, không nhân số phòng hoặc số đêm. API đối tác trả `usage_count` (đã tạo đơn), `reserved_count` (đang giữ) và `remaining_uses` (còn có thể áp, `null` khi không giới hạn); đây là các trường chỉ đọc. Khi hết lượt khả dụng, áp mã trả `400`, `code: promotion_exhausted` và lỗi `promotion_code`, giữ nguyên giá, mã cũ, phòng và thời hạn. Áp lại cùng mã trên lượt giữ còn hiệu lực không cần lượt thứ hai. Danh sách đối tác có trạng thái và bộ lọc **Hết lượt**.
 
@@ -139,7 +144,7 @@ Khi tài khoản dùng đủ lượt và không có lượt giữ đã chấp nh
 
 ## Lưu ý khi triển khai bản nâng cấp
 
-- Triển khai frontend và API cùng phiên bản, chạy migration đến `0020` trên staging trước. Có backup trước khi migrate production. Các cột mới bổ sung, không tự chuyển đổi hoặc xóa lịch sử đơn/tiền.
+- Triển khai frontend và API cùng phiên bản, chạy migration đến `0021` trên staging trước. Có backup trước khi migrate production. Các cột mới bổ sung, không tự chuyển đổi hoặc xóa lịch sử đơn/tiền.
 - Xác thực mới dùng session; token JavaScript cũ không được chấp nhận. Người dùng cần đăng nhập lại sau nâng cấp.
 - `RoomAvailability.total_rooms=NULL` biểu thị dòng tồn cũ đã trừ booking. Service giữ số còn lại này và chỉ trừ thêm đơn mới/hold, tránh trừ hai lần. Khi đối tác lưu lịch mới, họ xác nhận tổng lượng phòng được cấp; server kiểm tra không thấp hơn phòng đang giữ/đặt.
 - Chạy worker `npm run worker` hoặc `python BE/manage.py process_notifications --watch`. Sự kiện được lưu cùng transaction đặt phòng; email lỗi có retry, tối đa 10 lần. Theo dõi các dòng outbox chưa gửi/hết lượt retry. Backend Resend dùng idempotency key để hạn chế email lặp.

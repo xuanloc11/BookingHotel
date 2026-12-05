@@ -87,6 +87,7 @@ test("creating a promotion keeps the refreshed list when the initial load finish
       stay_end_date: null,
       usage_limit: null,
       per_user_limit: null,
+      guest_scope: "all",
     });
 
     releaseCreate.resolve();

@@ -53,7 +53,8 @@ class PromotionManagementTests(TestCase):
         self.assertEqual(set(payload['promotion']), {'id', 'code', 'name', 'discount_type', 'discount_value',
                                                      'min_nights', 'min_subtotal', 'start_date', 'end_date',
                                                      'stay_start_date', 'stay_end_date',
-                                                     'usage_count', 'usage_limit', 'per_user_limit', 'reserved_count', 'remaining_uses', 'is_active'})
+                                                     'usage_count', 'usage_limit', 'per_user_limit', 'guest_scope',
+                                                     'reserved_count', 'remaining_uses', 'is_active'})
 
     def test_full_edit_normalizes_code_and_accepts_fixed_amount(self):
         today = timezone.localdate()

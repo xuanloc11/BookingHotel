@@ -249,6 +249,10 @@ class Promotion(models.Model):
 	TYPE_PERCENTAGE = 'percentage'
 	TYPE_FIXED = 'fixed'
 	TYPE_CHOICES = [(TYPE_PERCENTAGE, 'Percentage'), (TYPE_FIXED, 'Fixed Amount')]
+	GUEST_ALL = 'all'
+	GUEST_NEW = 'new_guests'
+	GUEST_RETURNING = 'returning_guests'
+	GUEST_SCOPE_CHOICES = [(GUEST_ALL, 'All guests'), (GUEST_NEW, 'New guests'), (GUEST_RETURNING, 'Returning guests')]
 
 	hotel = models.ForeignKey(Hotel, on_delete=models.CASCADE, related_name='promotions')
 	code = models.CharField(max_length=50)
@@ -264,6 +268,7 @@ class Promotion(models.Model):
 	usage_count = models.PositiveIntegerField(default=0)
 	usage_limit = models.PositiveIntegerField(null=True, blank=True, default=None)
 	per_user_limit = models.PositiveIntegerField(null=True, blank=True, default=None)
+	guest_scope = models.CharField(max_length=20, choices=GUEST_SCOPE_CHOICES, default=GUEST_ALL)
 	is_active = models.BooleanField(default=True)
 	created_at = models.DateTimeField(auto_now_add=True)
 
@@ -281,6 +286,8 @@ class Promotion(models.Model):
 				| models.Q(usage_limit__gte=1, usage_limit__lte=1_000_000)), name='promotion_usage_limit_range'),
 			models.CheckConstraint(condition=(models.Q(per_user_limit__isnull=True)
 				| models.Q(per_user_limit__gte=1, per_user_limit__lte=1_000_000)), name='promotion_per_user_limit_range'),
+			models.CheckConstraint(condition=models.Q(guest_scope__in=['all', 'new_guests', 'returning_guests']),
+				name='promotion_guest_scope_valid'),
 		]
 
 	def __str__(self):

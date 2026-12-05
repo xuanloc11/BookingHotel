@@ -223,6 +223,7 @@ test("editing prefills the selected promotion and saves only editable fields wit
       stay_start_date: null, stay_end_date: null,
       usage_limit: null,
       per_user_limit: null,
+      guest_scope: "all",
     } }]);
     releasePatch.resolve();
     const row = promotionRow(page, updated.code);

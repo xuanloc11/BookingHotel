@@ -5,6 +5,7 @@ function getAuthOptions(options: BackendFetchOptions = {}) {
 }
 
 export type PromotionDiscountType = "percentage" | "fixed";
+export type PromotionGuestScope = "all" | "new_guests" | "returning_guests";
 
 export interface VendorPromotion {
   id: number;
@@ -18,6 +19,7 @@ export interface VendorPromotion {
   stay_end_date?: string | null;
   usage_limit?: number | null;
   per_user_limit?: number | null;
+  guest_scope?: PromotionGuestScope;
   reserved_count?: number;
   remaining_uses?: number | null;
   start_date: string | null;
@@ -37,6 +39,7 @@ export interface VendorPromotionInput {
   stay_end_date?: string | null;
   usage_limit?: number | null;
   per_user_limit?: number | null;
+  guest_scope?: PromotionGuestScope;
   start_date: string;
   end_date: string;
   is_active: boolean;

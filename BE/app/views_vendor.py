@@ -374,7 +374,7 @@ def reply_review(request, user, review_id: int):
 
 PROMOTION_EDITABLE_FIELDS = frozenset({
     'code', 'name', 'discount_type', 'discount_value', 'min_nights', 'min_subtotal',
-    'start_date', 'end_date', 'stay_start_date', 'stay_end_date', 'usage_limit', 'per_user_limit', 'is_active',
+    'start_date', 'end_date', 'stay_start_date', 'stay_end_date', 'usage_limit', 'per_user_limit', 'guest_scope', 'is_active',
 })
 
 
@@ -394,6 +394,7 @@ def _serialize_promotion(promotion, *, reserved_count=0):
         'usage_count': promotion.usage_count,
         'usage_limit': promotion.usage_limit,
         'per_user_limit': promotion.per_user_limit,
+        'guest_scope': promotion.guest_scope,
         'reserved_count': reserved_count,
         'remaining_uses': (None if promotion.usage_limit is None
                            else max(0, promotion.usage_limit - promotion.usage_count - reserved_count)),
@@ -420,6 +421,10 @@ def _promotion_values(payload):
     per_user_limit = payload.get('per_user_limit')
     if per_user_limit is not None:
         per_user_limit = integer(per_user_limit, 'per_user_limit', minimum=1, maximum=1_000_000)
+    guest_scope = payload.get('guest_scope', Promotion.GUEST_ALL)
+    if not isinstance(guest_scope, str) or guest_scope not in {choice[0] for choice in Promotion.GUEST_SCOPE_CHOICES}:
+        raise BookingError('Đối tượng khách áp dụng không hợp lệ.',
+            fields={'guest_scope': 'Chọn tất cả khách, khách mới hoặc khách quay lại.'})
 
     def promotion_date(field, *, optional=False):
         value = payload.get(field)
@@ -447,7 +452,7 @@ def _promotion_values(payload):
         raise BookingError('Trạng thái khuyến mãi không hợp lệ.', fields={'is_active': 'Cần giá trị bật hoặc tắt.'})
     return {'code': code, 'name': name, 'discount_type': discount_type, 'discount_value': discount_value,
             'min_nights': min_nights, 'min_subtotal': min_subtotal,
-            'usage_limit': usage_limit, 'per_user_limit': per_user_limit,
+            'usage_limit': usage_limit, 'per_user_limit': per_user_limit, 'guest_scope': guest_scope,
             'stay_start_date': stay_start_date, 'stay_end_date': stay_end_date,
             'start_date': start_date, 'end_date': end_date, 'is_active': is_active}
 

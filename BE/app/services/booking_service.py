@@ -19,7 +19,7 @@ from app.services import booking_validation as validation
 from app.services.email_service import EmailService
 from app.services.errors import BookingError
 from app.services.inventory_service import InventoryService
-from app.services.promotion_service import promotion_hold_counts, require_promotion_capacity
+from app.services.promotion_service import promotion_hold_counts, require_promotion_audience, require_promotion_capacity
 
 
 @dataclass
@@ -189,6 +189,7 @@ class BookingService:
         subtotal = price['subtotal']
         discount = 0
         if promotion:
+            require_promotion_audience(promotion, user_id=user.pk)
             start, end = validation.stay_dates(hold.quote.selection['check_in'], hold.quote.selection['check_out'])
             requirements = []
             if promotion.stay_start_date is not None and start < promotion.stay_start_date:

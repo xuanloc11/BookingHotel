@@ -3,7 +3,7 @@ import json
 from django.db.models import Count, F, Func, TextField
 from django.utils import timezone
 
-from app.models import Booking, RoomHold
+from app.models import Booking, Promotion, RoomHold
 from app.services.errors import BookingError
 
 
@@ -52,6 +52,21 @@ def promotion_booking_counts(hotel_id, *, user_id):
     """Retain account usage from immutable booking snapshots, regardless of status or quote retention."""
     bookings = Booking.objects.filter(hotel_id=hotel_id, user_id=user_id)
     return _promotion_snapshot_counts(bookings, 'price__promotion__id')
+
+
+def require_promotion_audience(promotion, *, user_id):
+    """Audience applies to explicit code requests; issued quotes keep their accepted price."""
+    if promotion.guest_scope == Promotion.GUEST_ALL:
+        return
+    returning = Booking.objects.filter(hotel_id=promotion.hotel_id, user_id=user_id,
+        status=Booking.STATUS_COMPLETED).exists()
+    if ((promotion.guest_scope == Promotion.GUEST_NEW and not returning)
+            or (promotion.guest_scope == Promotion.GUEST_RETURNING and returning)):
+        return
+    message = ('Mã khuyến mãi này chỉ dành cho khách mới chưa có đơn hoàn tất tại khách sạn này.'
+               if promotion.guest_scope == Promotion.GUEST_NEW else
+               'Mã khuyến mãi này chỉ dành cho khách quay lại đã có đơn hoàn tất tại khách sạn này.')
+    raise BookingError(message, code='promotion_not_eligible', fields={'promotion_code': message})
 
 
 def require_promotion_capacity(promotion, *, user_id, already_claimed=False, exclude_hold_id=None):

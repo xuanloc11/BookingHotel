@@ -8,6 +8,7 @@ import {
   getVendorPromotions,
   updateVendorPromotion,
   type PromotionDiscountType,
+  type PromotionGuestScope,
   type VendorPromotion,
   type VendorPromotionInput,
 } from "@/lib/api/vendorApi";
@@ -16,7 +17,7 @@ import { BackendApiError } from "@/lib/api/backend";
 type PromotionStatus = "active" | "upcoming" | "ended" | "paused" | "exhausted";
 type StatusFilter = "all" | PromotionStatus;
 type PromotionFormState = Omit<VendorPromotionInput,
-  "discount_value" | "min_nights" | "min_subtotal" | "stay_start_date" | "stay_end_date" | "usage_limit" | "per_user_limit"> & {
+  "discount_value" | "min_nights" | "min_subtotal" | "stay_start_date" | "stay_end_date" | "usage_limit" | "per_user_limit" | "guest_scope"> & {
   discount_value: string;
   min_nights: string;
   min_subtotal: string;
@@ -24,6 +25,7 @@ type PromotionFormState = Omit<VendorPromotionInput,
   stay_end_date: string;
   usage_limit: string;
   per_user_limit: string;
+  guest_scope: PromotionGuestScope;
 };
 
 const EMPTY_FORM: PromotionFormState = {
@@ -37,6 +39,7 @@ const EMPTY_FORM: PromotionFormState = {
   stay_end_date: "",
   usage_limit: "",
   per_user_limit: "",
+  guest_scope: "all",
   start_date: "",
   end_date: "",
   is_active: true,
@@ -57,6 +60,16 @@ const STATUS_STYLES: Record<PromotionStatus, string> = {
   paused: "bg-warning-subtle text-warning-emphasis",
   exhausted: "bg-danger-subtle text-danger",
 };
+
+const GUEST_SCOPE_LABELS: Record<PromotionGuestScope, string> = {
+  all: "Tất cả khách",
+  new_guests: "Khách mới",
+  returning_guests: "Khách quay lại",
+};
+
+function validGuestScope(value: unknown): value is PromotionGuestScope {
+  return value === "all" || value === "new_guests" || value === "returning_guests";
+}
 
 function localDateKey(date = new Date()): string {
   const parts = new Intl.DateTimeFormat("en", {
@@ -176,6 +189,7 @@ export default function ExtranetPromotions() {
       stay_start_date: promotion.stay_start_date ?? "", stay_end_date: promotion.stay_end_date ?? "",
       usage_limit: promotion.usage_limit == null ? "" : String(promotion.usage_limit),
       per_user_limit: promotion.per_user_limit == null ? "" : String(promotion.per_user_limit),
+      guest_scope: promotion.guest_scope ?? "all",
       end_date: promotion.end_date || "", is_active: promotion.is_active });
     setFormError(null);
     setFieldErrors({});
@@ -238,6 +252,7 @@ export default function ExtranetPromotions() {
     if (minSubtotal === undefined) conditionErrors.min_subtotal = "Nhập số nguyên từ 0 đến 1.000.000.000 VND.";
     if (usageLimit === undefined) conditionErrors.usage_limit = "Nhập số nguyên từ 1 đến 1.000.000 lượt hoặc để trống để không giới hạn.";
     if (perUserLimit === undefined) conditionErrors.per_user_limit = "Nhập số nguyên từ 1 đến 1.000.000 lượt cho mỗi tài khoản hoặc để trống để không giới hạn.";
+    if (!validGuestScope(form.guest_scope)) conditionErrors.guest_scope = "Chọn nhóm khách áp dụng hợp lệ.";
     if (form.stay_start_date && !validDateInput(form.stay_start_date)) {
       conditionErrors.stay_start_date = "Chọn ngày nhận phòng hợp lệ.";
     }
@@ -569,6 +584,25 @@ export default function ExtranetPromotions() {
                       <div className="form-text" id="promotion-per-user-limit-help">Để trống để không giới hạn. Nếu có, nhập số nguyên từ 1 đến 1.000.000 lượt cho mỗi tài khoản đặt phòng.</div>
                     </div>
                     <div className="col-12">
+                      <label className="form-label" htmlFor="promotion-guest-scope">Nhóm khách áp dụng</label>
+                      <select
+                        className="form-select form-select-lg"
+                        id="promotion-guest-scope"
+                        {...inputAccessibility("guest_scope", "promotion-guest-scope-help")}
+                        onChange={(event) => setForm((current) => ({ ...current, guest_scope: event.target.value as PromotionGuestScope }))}
+                        value={form.guest_scope}
+                      >
+                        <option value="all">Tất cả khách</option>
+                        <option value="new_guests">Khách mới</option>
+                        <option value="returning_guests">Khách quay lại</option>
+                      </select>
+                      {fieldError("guest_scope")}
+                      <div className="form-text" id="promotion-guest-scope-help">
+                        <p className="mb-1">Khách mới là tài khoản chưa có đơn hoàn tất tại khách sạn này.</p>
+                        <p className="mb-0">Khách quay lại là tài khoản đã có đơn hoàn tất tại khách sạn này; các đơn đang chờ hoặc đã hủy không tính.</p>
+                      </div>
+                    </div>
+                    <div className="col-12">
                       <div className="form-check form-switch">
                         <input
                           checked={form.is_active}
@@ -713,7 +747,8 @@ export default function ExtranetPromotions() {
                             <td className="text-wrap">{promotion.name}</td>
                             <td className="text-wrap">
                               <div className="fw-semibold">{formatDiscount(promotion.discount_type, promotion.discount_value)}</div>
-                              <div className="small text-muted mt-1">Từ {promotion.min_nights ?? 1} đêm</div>
+                              <div className="small text-muted mt-1">Nhóm khách: {GUEST_SCOPE_LABELS[promotion.guest_scope ?? "all"]}</div>
+                              <div className="small text-muted">Từ {promotion.min_nights ?? 1} đêm</div>
                               <div className="small text-muted">
                                 {(promotion.min_subtotal ?? 0) > 0
                                   ? `Tiền phòng từ ${formatDiscount("fixed", promotion.min_subtotal ?? 0)} trước giảm giá và thuế`
