@@ -1,5 +1,6 @@
 from collections import defaultdict
 from datetime import date, timedelta
+from zoneinfo import ZoneInfo
 
 from django.db import transaction
 from django.utils import timezone
@@ -158,3 +159,74 @@ class InventoryService:
         RoomAvailability.objects.update_or_create(room_type=room, date=day,
             defaults={'total_rooms': total, 'blocked_rooms': blocked, 'price': rate, 'available_rooms': total - blocked})
         return self.calendar(hotel, day, day + timedelta(days=1))[room.id][0]
+
+    @transaction.atomic
+    def update_prices(self, hotel_id, payload, *, owner_id):
+        if not isinstance(payload, dict):
+            raise BookingError('Nội dung yêu cầu phải là JSON object.')
+        allowed = {'room_type_id', 'start_date', 'end_date', 'weekdays', 'nightly_rate'}
+        unknown = payload.keys() - allowed
+        if unknown:
+            raise BookingError('Chỉ cập nhật các trường giá phòng được phép.',
+                fields={field: 'Không được cập nhật trường này.' for field in sorted(unknown)})
+        room_id = integer(payload.get('room_type_id'), 'room_type_id', maximum=2 ** 63 - 1)
+        rate = integer(payload.get('nightly_rate'), 'nightly_rate')
+
+        def calendar_date(field):
+            value = payload.get(field)
+            try:
+                parsed = date.fromisoformat(value)
+                if parsed.isoformat() != value:
+                    raise ValueError
+                return parsed
+            except (ValueError, TypeError):
+                raise BookingError('Ngày cập nhật giá không hợp lệ.',
+                    fields={field: 'Dùng định dạng YYYY-MM-DD.'}) from None
+
+        start, end = calendar_date('start_date'), calendar_date('end_date')
+        today = timezone.localdate(timezone=ZoneInfo('Asia/Ho_Chi_Minh'))
+        if not today <= start <= today + timedelta(days=365):
+            raise BookingError('Ngày bắt đầu phải trong 365 ngày tới.',
+                fields={'start_date': 'Chọn từ hôm nay đến 365 ngày tới theo giờ Việt Nam.'})
+        if end < start or end > today + timedelta(days=365):
+            raise BookingError('Ngày kết thúc ngoài khoảng cho phép.',
+                fields={'end_date': 'Chọn từ ngày bắt đầu đến 365 ngày tới theo giờ Việt Nam.'})
+        if (end - start).days >= 90:
+            raise BookingError('Mỗi lần cập nhật tối đa 90 ngày lịch.',
+                fields={'end_date': 'Khoảng ngày gồm cả ngày bắt đầu và kết thúc, tối đa 90 ngày.'})
+        weekdays = payload.get('weekdays')
+        if (not isinstance(weekdays, list) or not 1 <= len(weekdays) <= 7
+                or any(type(day) is not int or not 0 <= day <= 6 for day in weekdays)
+                or len(set(weekdays)) != len(weekdays)):
+            raise BookingError('Thứ trong tuần không hợp lệ.',
+                fields={'weekdays': 'Chọn các thứ khác nhau, từ 0 (thứ Hai) đến 6 (Chủ nhật).'})
+        days = [day for day in dates_between(start, end + timedelta(days=1)) if day.weekday() in weekdays]
+        if not days:
+            raise BookingError('Không có ngày nào khớp các thứ đã chọn.',
+                fields={'weekdays': 'Chọn ít nhất một thứ xuất hiện trong khoảng ngày.'})
+
+        hotel = self.lock_hotel(hotel_id, approved=False)
+        if hotel.owner_id != owner_id:
+            raise BookingError('Không tìm thấy khách sạn.', status=404)
+        room = RoomType.objects.filter(pk=room_id, hotel=hotel).only('id', 'total_rooms').first()
+        if room is None:
+            raise BookingError('Không tìm thấy loại phòng.', status=404)
+        existing = {row.date: row for row in RoomAvailability.objects.filter(
+            room_type=room, date__in=days).only('id', 'date', 'price')}
+        changed, created = [], []
+        for day in days:
+            row = existing.get(day)
+            if row is None:
+                created.append(RoomAvailability(room_type=room, date=day, price=rate,
+                    total_rooms=room.total_rooms, available_rooms=room.total_rooms, blocked_rooms=0))
+            elif row.price != rate:
+                row.price = rate
+                changed.append(row)
+        # Preserve every stock field, including NULL legacy allocations and
+        # versions. Checkout derives occupancy independently under the same lock.
+        if changed:
+            RoomAvailability.objects.bulk_update(changed, ['price'], batch_size=90)
+        if created:
+            RoomAvailability.objects.bulk_create(created, batch_size=90)
+        return {'room_type_id': room.id, 'nightly_rate': rate, 'updated_days': len(days),
+                'updated_dates': [day.isoformat() for day in days]}

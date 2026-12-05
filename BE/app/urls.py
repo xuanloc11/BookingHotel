@@ -61,6 +61,7 @@ urlpatterns = [
     path('vendor/hotels/rooms/', views_vendor.manage_rooms, name='api-vendor-rooms'),
     path('vendor/hotels/rooms', views_vendor.manage_rooms),
     path('vendor/inventory/', views_vendor.manage_inventory, name='api-vendor-inventory'),
+    path('vendor/inventory/prices/', views_vendor.manage_inventory_prices, name='api-vendor-inventory-prices'),
     path('vendor/hotels/rooms/<int:room_id>/', views_vendor.manage_room_detail, name='api-vendor-room-detail'),
     path('vendor/hotels/rooms/<int:room_id>', views_vendor.manage_room_detail),
     path('vendor/bookings/', views_vendor.list_bookings, name='api-vendor-bookings'),

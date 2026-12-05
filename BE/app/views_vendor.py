@@ -328,6 +328,15 @@ def manage_inventory(request, user):
     return JsonResponse({'rooms': inventory.calendar(hotel, start, start + timedelta(days=days))})
 
 
+@require_http_methods(['PUT'])
+@vendor_required
+def manage_inventory_prices(request, user):
+    hotel = getattr(user, 'owned_hotel', None)
+    if hotel is None:
+        raise BookingError('Không tìm thấy khách sạn.', status=404)
+    return JsonResponse(InventoryService().update_prices(hotel.pk, _parse_json_body(request), owner_id=user.pk))
+
+
 # --- EXTRANET FEATURES ---
 
 @require_http_methods(['GET'])

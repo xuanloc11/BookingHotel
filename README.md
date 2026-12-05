@@ -108,6 +108,14 @@ CI trong `.github/workflows/ci.yml` chạy kiểm tra Python, migration, test Po
 
 Tiền API luôn là VND và trạng thái là mã ổn định (`pending`, `confirmed`...). Frontend chịu trách nhiệm dịch và hiển thị tiền quy đổi. Mức thuế/phí mặc định 10% giữ theo quy tắc backend cũ, cấu hình qua `BOOKING_TAX_RATE`; cần chốt chính sách kinh doanh trước khi mở khách thật.
 
+## Đặt giá phòng hàng loạt
+
+Tại `/extranet/hotels/rooms/`, chọn loại phòng rồi mở **Đặt giá hàng loạt**. Chọn ngày bắt đầu, ngày kết thúc, các thứ trong tuần và giá mỗi đêm; xem số ngày sẽ đổi trước khi áp dụng. Khoảng ngày tính cả hai đầu, tối đa 90 ngày mỗi lần, từ hôm nay đến 365 ngày tới theo giờ Việt Nam. Giá là số nguyên từ 1 đến 1.000.000.000 VND. Bản nháp được giữ khi có lỗi; thao tác lưu ngày và lưu hàng loạt dùng chung khóa giao diện.
+
+`PUT /api/vendor/inventory/prices/` yêu cầu session đối tác, CSRF và JSON có đúng năm trường: `room_type_id`, `start_date`, `end_date`, `weekdays`, `nightly_rate`. Ngày dùng `YYYY-MM-DD`; `weekdays` là danh sách số nguyên không trùng từ `0` (thứ Hai) đến `6` (Chủ nhật), có ít nhất một ngày khớp trong khoảng. Không nhận trường tồn phòng hoặc trường ngoài hợp đồng. Response trả `room_type_id`, `nightly_rate`, `updated_days` và `updated_dates` tăng dần; số ngày gồm cả ngày đã có cùng giá, nên gửi lại cùng yêu cầu có kết quả ổn định.
+
+Cập nhật nguyên tử dưới khóa khách sạn: chỉ đổi `price` của các ngày được chọn, giữ nguyên mọi trường số phòng, khóa bán và phiên bản, kể cả dòng cũ `total_rooms=NULL`. Ngày chưa có dòng riêng được tạo với tổng lượng cấp từ loại phòng; tồn khả dụng tiếp tục trừ các lượt giữ/đơn hiện có. Nếu một bước ghi lỗi, toàn bộ đợt được hoàn tác. Giá đã đặt là giá riêng cho đêm đó, thay thế công thức giá mặc định; báo giá mới dùng đúng giá này, còn báo giá đã phát hành, lượt giữ và đơn cũ giữ nguyên giá đã chụp. Không cần migration mới.
+
 ## Điều kiện khuyến mãi
 
 Đối tác tạo/sửa mã tại `/extranet/promotions/` hoặc API `/api/vendor/promotions/` và `PATCH /api/vendor/promotions/{id}/`. Các điều kiện tùy chọn khi tạo:

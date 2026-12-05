@@ -1,15 +1,31 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import type { CreateBookingRequest } from "../src/types/booking";
 
 const customer = "demo.customer@example.test";
 const password = process.env.DEMO_PASSWORD || "Local-demo-only-Booking-286!";
+const authenticatedSessions = new Map<string, Awaited<ReturnType<BrowserContext["cookies"]>>>();
 
 async function login(page: Page, email = customer) {
+  // The first login for each account exercises the real form. Later booking
+  // scenarios reuse its session in fresh contexts without exhausting login limits.
+  // This worker-local cache disappears between runs and leaves checkout storage isolated.
+  const cookies = authenticatedSessions.get(email);
+  if (cookies) {
+    await page.context().addCookies(cookies);
+    const response = await page.request.get("/api/backend/users/me/");
+    if (response.ok() && (await response.json()).email === email) {
+      await page.goto("/profile/");
+      await expect(page).toHaveURL(/profile/);
+      return;
+    }
+    authenticatedSessions.delete(email);
+  }
   await page.goto("/login/");
   await page.locator('input[name="email"]').fill(email);
   await page.locator('input[name="password"]').fill(password);
   await page.getByRole("button", { name: /đăng nhập|sign in|log in/i }).click();
   await expect(page).toHaveURL(/profile/);
+  authenticatedSessions.set(email, await page.context().cookies());
 }
 
 function dayAfter(offset: number) {
