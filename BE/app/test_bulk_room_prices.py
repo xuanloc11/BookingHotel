@@ -44,6 +44,51 @@ class BulkRoomPriceTests(TestCase):
             'booking_rooms': list(BookingRoom.objects.order_by('pk').values()),
         })
 
+    def test_base_adjustment_rounds_half_up_and_retries_never_compound(self):
+        self.room.base_price = 400005
+        self.room.save(update_fields=['base_price'])
+        for percent, rate in [(10, 440006), (-10, 360005), (-99, 4000), (100, 800010), (0, 400005)]:
+            data = dict(self.payload, adjustment_percent=percent, expected_base_price=400005, nightly_rate=rate)
+            for _ in range(2):
+                response = self.edit(data)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()['nightly_rate'], rate)
+                rows = RoomAvailability.objects.filter(room_type=self.room, date__in=response.json()['updated_dates'])
+                self.assertEqual(list(rows.values_list('price', flat=True)), [rate, rate])
+
+    def test_adjustment_outside_rate_limits_cannot_be_clamped_or_saved(self):
+        before = self.stock()
+        for base, percent, calculated, clamped in [(1, -99, 0, 1),
+                                                  (1_000_000_000, 100, 2_000_000_000, 1_000_000_000)]:
+            self.room.base_price = base
+            self.room.save(update_fields=['base_price'])
+            for rate in (calculated, clamped):
+                response = self.edit(dict(self.payload, adjustment_percent=percent,
+                                          expected_base_price=base, nightly_rate=rate))
+                self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.stock(), before)
+
+    def test_stale_base_conflict_preserves_prices_even_if_preview_rounds_to_same_rate(self):
+        self.room.base_price = 400001
+        self.room.save(update_fields=['base_price'])
+        before = self.stock()
+        response = self.edit(dict(self.payload, adjustment_percent=-99, expected_base_price=400000, nightly_rate=4000))
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(before, self.stock())
+
+    def test_invalid_adjustments_and_mismatched_preview_never_write(self):
+        before = self.stock()
+        data = dict(self.payload, adjustment_percent=0, expected_base_price=self.room.base_price,
+                    nightly_rate=self.room.base_price)
+        for field, invalid in [('adjustment_percent', [-100, 101, True, '0', 0.5, None]),
+                               ('expected_base_price', [False, 0, None, '100']),
+                               ('nightly_rate', [self.room.base_price + 1])]:
+            for value in invalid:
+                with self.subTest(field=field, value=value):
+                    self.assertEqual(self.edit({**data, field: value}).status_code, 400)
+            self.assertEqual(self.edit({k: v for k, v in data.items() if k != field}).status_code, 400)
+        self.assertEqual(self.stock(), before)
+
     def test_selected_weekdays_update_only_price_and_missing_dates_get_gross_allocation(self):
         self.room.total_rooms = 6
         self.room.save(update_fields=['total_rooms'])

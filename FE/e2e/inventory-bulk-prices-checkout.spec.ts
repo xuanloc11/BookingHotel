@@ -120,6 +120,15 @@ test("real bulk price form changes selected nightly quotes while preserving stoc
     expect(after.price.nightly_totals).toEqual(expectedNightly);
     expect(after.price.subtotal).toBe(expectedNightly.reduce((sum, night) => sum + night.total, 0));
     expect(after.quote_id).not.toBe(before.quote_id);
+
+    await form.getByLabel("Cách đặt giá").selectOption("increase");
+    await form.getByLabel("Mức điều chỉnh (%)").fill("15");
+    await expect(form.getByText("Giá mới 460.000 VND/đêm")).toBeVisible();
+    await form.getByRole("button", { name: "Áp dụng giá", exact: true }).click();
+    await expect(firstRow.getByLabel(`Giá ${start}`, { exact: true })).toHaveValue("460000");
+    const adjusted = await quote(start, addDays(end, 1));
+    expect(adjusted.price.nightly_totals).toEqual(expectedNightly.map(night =>
+      updatedDates.includes(night.date) ? { ...night, total: 460000 } : night));
   } finally {
     // A hold leaves permanent room history, so this isolated flow creates quotes only.
     // Quote room lines are JSON snapshots; deleting this temporary room is supported.

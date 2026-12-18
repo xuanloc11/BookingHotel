@@ -13,7 +13,7 @@ interface InventoryDay {
   available_rooms: number;
   nightly_rate: number;
 }
-type RoomOption = { id: number; name: string };
+type RoomOption = { id: number; name: string; price: number };
 
 export default function VendorInventoryCalendar({ rooms }: { rooms: RoomOption[] }) {
   const [selectedId, setSelectedId] = useState(rooms[0]?.id || 0);

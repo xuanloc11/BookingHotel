@@ -138,6 +138,36 @@ test.afterEach(async ({ page }) => {
   expect(harnesses.get(page)?.unexpected ?? []).toEqual([]);
 });
 
+test("preview adjustments against base, validate limits and keep fixed draft on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  const state = await openInventory(page);
+  const form = await fillDraft(page);
+  const mode = form.getByLabel("Cách đặt giá");
+  await mode.selectOption("decrease");
+  const percent = form.getByLabel("Mức điều chỉnh (%)");
+  const apply = form.getByRole("button", { name: "Áp dụng giá", exact: true });
+  for (const invalid of ["", "0", "100", "1.5", "-5"]) {
+    await percent.fill(invalid);
+    await apply.click();
+    await expect(form.locator("#bulk-price-adjustment_percent-error")).toBeVisible();
+  }
+  expect(state.bulk).toHaveLength(0);
+  await percent.fill("25");
+  await expect(form.getByText("Giá mới 300.000 VND/đêm")).toBeVisible();
+  expect(await form.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await apply.click();
+  await expect(dateRow(page, "2026-12-07").getByLabel("Giá 2026-12-07")).toHaveValue("300000");
+  expect(state.bulk[0]).toMatchObject({ adjustment_percent: -25, expected_base_price: 400000, nightly_rate: 300000 });
+  await mode.selectOption("increase");
+  await expect(form.getByText("Giá mới 500.000 VND/đêm")).toBeVisible();
+  await mode.selectOption("reset");
+  await apply.click();
+  await expect(dateRow(page, "2026-12-07").getByLabel("Giá 2026-12-07")).toHaveValue("400000");
+  expect(state.bulk[1]).toMatchObject({ adjustment_percent: 0, expected_base_price: 400000, nightly_rate: 400000 });
+  await mode.selectOption("fixed");
+  await expect(form.getByLabel("Giá mỗi đêm (VND)")).toHaveValue("765000");
+});
+
 test("bulk prices submit selected weekdays and merge only returned prices while preserving daily drafts", async ({ page }) => {
   const state = await openInventory(page);
   await page.getByLabel("Loại phòng", { exact: true }).selectOption("42");

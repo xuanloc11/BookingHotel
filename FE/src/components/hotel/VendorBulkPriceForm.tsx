@@ -11,7 +11,7 @@ const WEEKDAYS = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sá
 
 type BulkPriceDraft = { start_date: string; end_date: string; nightly_rate: string; weekdays: number[] };
 type Props = {
-  room: { id: number; name: string };
+  room: { id: number; name: string; price: number };
   calendarStart: string;
   initialRate?: number;
   disabled: boolean;
@@ -37,6 +37,14 @@ function initialDraft(calendarStart: string, initialRate?: number): BulkPriceDra
 
 export default function VendorBulkPriceForm({ room, calendarStart, initialRate, disabled, pending, onCancel, onSubmit }: Props) {
   const [draft, setDraft] = useState(() => initialDraft(calendarStart, initialRate));
+  const [mode, setMode] = useState("fixed");
+  const [percent, setPercent] = useState("");
+  const relative = mode !== "fixed";
+  const limit = mode === "decrease" ? 99 : 100;
+  const adjustment = mode === "reset" ? 0 : Number(percent) * (mode === "decrease" ? -1 : 1);
+  const validPercent = mode === "reset" || (/^[0-9]+$/.test(percent) && Number(percent) >= 1 && Number(percent) <= limit);
+  const rate = relative ? Math.floor((room.price * (100 + adjustment) + 50) / 100) : Number(draft.nightly_rate);
+  const validRate = Number.isSafeInteger(rate) && rate >= 1 && rate <= 1_000_000_000;
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const today = vietnamInventoryToday();
@@ -63,8 +71,10 @@ export default function VendorBulkPriceForm({ room, calendarStart, initialRate, 
       if (draft.end_date < draft.start_date) errors.end_date = "Ngày kết thúc phải bằng hoặc sau ngày bắt đầu.";
       else if (inventoryRangeDays(draft.start_date, draft.end_date) > 90) errors.end_date = "Mỗi lần chỉ áp dụng tối đa 90 ngày, tính cả ngày đầu và ngày cuối.";
     }
-    if (!/^[0-9]+$/.test(draft.nightly_rate) || !Number.isSafeInteger(Number(draft.nightly_rate)) ||
-      Number(draft.nightly_rate) < 1 || Number(draft.nightly_rate) > 1_000_000_000) {
+    if (relative) {
+      if (!validPercent) errors.adjustment_percent = `Nhập số nguyên từ 1 đến ${limit}%.`;
+      else if (!validRate) errors.adjustment_percent = "Giá sau điều chỉnh phải từ 1 đến 1.000.000.000 VND.";
+    } else if (!/^[0-9]+$/.test(draft.nightly_rate) || !validRate) {
       errors.nightly_rate = "Nhập giá nguyên từ 1 đến 1.000.000.000 VND.";
     }
     if (draft.weekdays.length === 0 || new Set(draft.weekdays).size !== draft.weekdays.length ||
@@ -79,10 +89,11 @@ export default function VendorBulkPriceForm({ room, calendarStart, initialRate, 
       return;
     }
     try {
-      await onSubmit({
+      const input = {
         room_type_id: room.id, start_date: draft.start_date, end_date: draft.end_date,
-        weekdays: [...draft.weekdays].sort((a, b) => a - b), nightly_rate: Number(draft.nightly_rate),
-      });
+        weekdays: [...draft.weekdays].sort((a, b) => a - b), nightly_rate: rate,
+      };
+      await onSubmit(relative ? { ...input, adjustment_percent: adjustment, expected_base_price: room.price } : input);
     } catch (error) {
       setFormError(error instanceof Error ? error.message : "Không thể đặt giá hàng loạt.");
       if (error instanceof BackendApiError) setFieldErrors(error.fields);
@@ -114,10 +125,36 @@ export default function VendorBulkPriceForm({ room, calendarStart, initialRate, 
         </div>
         <div className="col-12"><p id="bulk-price-range-help" className="form-text mt-0 mb-0">Tối đa 90 ngày mỗi lần, tính cả ngày đầu và ngày cuối; trong 365 ngày tới theo giờ Việt Nam.</p></div>
         <div className="col-12 col-md-6">
+          <label className="form-label" htmlFor="bulk-price-mode">Cách đặt giá</label>
+          <select id="bulk-price-mode" className="form-select" style={{ minHeight: "2.75rem" }} value={mode}
+            onChange={event => { setMode(event.target.value); setFieldErrors({}); setFormError(null); }}>
+            <option value="fixed">Nhập giá cố định</option>
+            <option value="increase">Tăng theo giá gốc</option>
+            <option value="decrease">Giảm theo giá gốc</option>
+            <option value="reset">Đặt lại bằng giá gốc</option>
+          </select>
+        </div>
+        <div className="col-12 col-md-6">
+          {relative ? <>
+            {mode !== "reset" && <>
+              <label className="form-label" htmlFor="bulk-price-percent">Mức điều chỉnh (%)</label>
+              <input id="bulk-price-percent" className="form-control py-2" type="number" inputMode="numeric"
+                style={{ minHeight: "2.75rem" }} min={1} max={limit} step={1} required value={percent}
+                {...accessibility("adjustment_percent", "bulk-preview")} onChange={event => setPercent(event.target.value)} />
+            </>}
+            <div id="bulk-preview" className="form-text" aria-live="polite">
+              Giá gốc {room.price.toLocaleString("vi-VN")} VND/đêm.
+              {validPercent && validRate && <strong className="d-block text-dark">Giá mới {rate.toLocaleString("vi-VN")} VND/đêm</strong>}
+              {mode !== "reset" && <span>Nhập từ 1 đến {limit}%. Giá mới được làm tròn đến đồng và thay thế giá từng ngày.</span>}
+            </div>
+            {fieldError("adjustment_percent")}
+            {fieldError("expected_base_price")}
+          </> : <>
           <label className="form-label" htmlFor="bulk-price-rate">Giá mỗi đêm (VND)</label>
           <input id="bulk-price-rate" className="form-control py-2" style={{ minHeight: "2.75rem" }} type="number" inputMode="numeric"
             min={1} max={1_000_000_000} step={1} value={draft.nightly_rate} required {...accessibility("nightly_rate", "bulk-price-help")}
             onChange={event => setDraft(current => ({ ...current, nightly_rate: event.target.value }))} />
+          </>}
           {fieldError("nightly_rate")}
         </div>
         <div className="col-12">

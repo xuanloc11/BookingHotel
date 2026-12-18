@@ -4,7 +4,8 @@ export type VendorBulkPriceInput = {
   end_date: string;
   weekdays: number[];
   nightly_rate: number;
-};
+} & ({ adjustment_percent: number; expected_base_price: number } |
+  { adjustment_percent?: never; expected_base_price?: never });
 
 export type VendorBulkPriceResult = {
   room_type_id: number;

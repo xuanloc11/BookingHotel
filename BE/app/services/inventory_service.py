@@ -164,7 +164,8 @@ class InventoryService:
     def update_prices(self, hotel_id, payload, *, owner_id):
         if not isinstance(payload, dict):
             raise BookingError('Nội dung yêu cầu phải là JSON object.')
-        allowed = {'room_type_id', 'start_date', 'end_date', 'weekdays', 'nightly_rate'}
+        allowed = {'room_type_id', 'start_date', 'end_date', 'weekdays', 'nightly_rate',
+                   'adjustment_percent', 'expected_base_price'}
         unknown = payload.keys() - allowed
         if unknown:
             raise BookingError('Chỉ cập nhật các trường giá phòng được phép.',
@@ -208,9 +209,20 @@ class InventoryService:
         hotel = self.lock_hotel(hotel_id, approved=False)
         if hotel.owner_id != owner_id:
             raise BookingError('Không tìm thấy khách sạn.', status=404)
-        room = RoomType.objects.filter(pk=room_id, hotel=hotel).only('id', 'total_rooms').first()
+        room = RoomType.objects.select_for_update().filter(pk=room_id, hotel=hotel).only(
+            'id', 'total_rooms', 'base_price').first()
         if room is None:
             raise BookingError('Không tìm thấy loại phòng.', status=404)
+        if 'adjustment_percent' in payload or 'expected_base_price' in payload:
+            percent = integer(payload.get('adjustment_percent'), 'adjustment_percent', -99, 100)
+            base = integer(payload.get('expected_base_price'), 'expected_base_price')
+            if base != room.base_price:
+                raise BookingError('Giá gốc đã thay đổi. Tải lại trang để xem giá mới trước khi áp dụng.',
+                                   code='base_price_changed', status=409)
+            # Round half up to whole VND. Always use the base so retries cannot compound.
+            if rate != (base * (100 + percent) + 50) // 100:
+                raise BookingError('Giá mỗi đêm không khớp với mức điều chỉnh.',
+                                   fields={'adjustment_percent': 'Kiểm tra lại giá sau điều chỉnh.'})
         existing = {row.date: row for row in RoomAvailability.objects.filter(
             room_type=room, date__in=days).only('id', 'date', 'price')}
         changed, created = [], []
